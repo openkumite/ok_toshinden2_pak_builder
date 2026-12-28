@@ -1,11 +1,10 @@
 # Battle Arena Toshinden 2 for OpenKumite
 
 Build a standalone [OpenKumite](https://github.com/openkumite/openkumite) pak from your own **PlayStation USA disc
-(SLUS-00220)**. The builder runs locally. The pak contains converted assets and Rust game logic compiled to
-WebAssembly. It runs without a PlayStation BIOS or emulator.
+(SLUS-00220)**. The builder runs locally. The pak **is the original game**: it runs the disc's own program, so the
+menus, fights, opponents, camera, effects, sound driver and endings are the original's, not a remake. It needs no BIOS.
 
-**Alpha 0.3.0** includes local matches, an arcade ladder, practice and a motion gallery. The combat rules
-are approximate. This repository contains no game data. Please keep your disc image and the resulting pak private.
+This repository contains no game data. Please keep your disc image and the resulting pak private.
 
 ## Build and play
 
@@ -26,7 +25,7 @@ openkumite out/toshinden2.pak
 The CLI also accepts the folder containing a CUE and BIN files. Work files go beside the destination.
 If conversion fails or is cancelled, the previous finished pak stays in place.
 
-A full pak takes about 879 MB. Combine any of these options to reduce it to as little as 298 MB.
+A full pak takes about 596 MB. Combine any of these options to reduce it to as little as 16 MB.
 
 | CLI option | Omitted content | Space saved |
 | --- | --- | ---: |
@@ -39,80 +38,46 @@ out of the pak after the converter reads them, so they still require an intact d
 
 ## Controls
 
-Choose a mode on the title screen with the arrow keys and press **Enter**. **K** starts a quick CPU match
-and **J** starts a demo. Press Enter during a demo to take over.
+The buttons are the original's, and **Options** in the game's menu changes what the shoulder buttons do.
 
-On the roster, move to a fighter or the **?** for a random pick. Press **U / I / J / K** to confirm with one
-of four costumes, or **Enter** to confirm the current costume. In VS Player, both players choose at the same
-time. On one keyboard, P1 uses WASD with F, G, V, B and P2 uses the arrows with semicolon, quote, period,
-slash. Both can use gamepads.
+| PlayStation | In a fight | Solo keyboard | Pad |
+| --- | --- | --- | --- |
+| Direction buttons | Move, jump, crouch, guard (away) | Arrows | Direction buttons |
+| Square / Triangle | Light / heavy weapon | U / I | Square / Triangle |
+| Cross / Circle | Light / heavy kick; Cross confirms in menus | J / K | Cross / Circle |
+| L1 / R1 | As set in Options | O / L | L1 / R1 |
+| L2 / R2 | As set in Options | | L2 / R2 |
+| Start | Pause | Enter | Start |
 
-| Default action | Solo keyboard | Pad |
-| --- | --- | --- |
-| Approach or retreat | Left / Right | Left / Right |
-| Jump | Up, optionally with Left / Right | Up, optionally with Left / Right |
-| Crouch | Down | Down |
-| Sidestep | L / O | R1 / L1 |
-| Light / heavy weapon | U / I | 1 / 2 |
-| Light / heavy kick | J / K | 3 / 4 |
-| Standing guard | Hold away from the opponent during an attack | Back |
-| Low guard | Down + away | Down + Back |
-| Jumping weapon / kick | U or J while jumping | 1 or 3 while jumping |
-| Sweep | Down + J or K | Down + 3 or 4 |
-| Special | Down + I or U + I | Down + 2 or 1 + 2 |
-| Dash attack | Toward opponent + I | Toward + 2 |
-| Pause or confirm | Enter | Start |
-| Restart while paused | J | 3 |
-| Return to title during a match | Esc | Back |
+- Any button skips the opening, logos and movie, at once.
+- Esc goes back to the title as the console's reset button does, and leaves the game from there. Options are lost.
+- In **VS HUMAN** two players share the keyboard: P1 uses WASD with F, G, V, B and P2 uses the arrows with semicolon,
+  quote, period, slash. In a one-player game a second pad can join at any time with Start.
+- A fight pauses when the window loses the focus.
 
-**Options** changes CPU level, round duration (30, 60, 99 seconds or unlimited), wins required (1–3),
-life per player (50–150%), controls and arena selection for this session. The defaults are CPU level 4,
-60 seconds, two wins and 100% life. Choose **Guard Button** for the earlier control layout with U to strike,
-I to kick, J to guard and K for a heavy attack. In that layout, hold Down with I for a sweep, J for a low
-guard or K for a special. Hold forward with K for a dash attack.
+## How it works
 
-**Combat** lets you duck under quick strikes and jump over sweeps. Use standing guard against jumping
-attacks and low guard against sweeps. Heavy weapon hits and sweeps knock opponents down. A fighter is
-protected while getting up. You can start an air attack at takeoff or during the jump.
+`game/` holds a small console of its own, in Rust compiled to WebAssembly:
 
-**Arcade** gives you eight opponents in a shuffled order. **Gauntlet** takes you through all 14 opponents.
-Win by knockout, ring-out or a health lead at time up. Draws score no point. Press Enter after a match to
-advance or retry. Clearing the ladder plays the chosen fighter's ending audio if included.
+- `cpu.rs` runs the program's MIPS code and the vector unit (GTE).
+- `console.rs` does what the program asked the PlayStation's libraries for: files, the screen's beat, pads, CD audio.
+  These functions are replaced at their addresses; everything else is the disc's code.
+- `gpu.rs` draws the program's lists into the PlayStation's video memory, pixel for pixel: 512 x 240, with its rounding,
+  blending and dithering. The engine only enlarges the finished picture.
+- `spu.rs` plays the 24 voices the program's sound driver sets.
 
-**Ring-outs** apply on the 15 regular platforms. An EDGE warning appears below your health bar near the
-boundary. An unblocked hit can send you over the edge even when you have more health. Walking and
-blocking keep you on the platform. The ending backdrop and practice mode disable ring-outs.
+Checked against an emulator with the same buttons: over 10,000 game ticks of fights the fighters, hits, camera and random
+numbers were the same, and pictures of all eleven arenas had at most 58 of 122,880 pixels that differ.
 
-**VS CPU**, **VS Player** and **Practice** use the second fighter's arena by default. Set **Arena** to
-**Select** in Options to choose a stage after both fighters are ready. Use Left / Right to browse and
-Enter to confirm. In VS Player, P1 sidesteps with L / O and P2 uses backslash / comma.
-
-**Practice** has no timer. The opponent stands still and recovers after two seconds without a hit.
-
-**Motion Gallery** plays all the clips for the selected fighter. Use Left / Right to orbit, Up / Down to zoom,
-U / I to cycle clips, J to pause and K to change arena. Enter returns to the roster.
-
-## What comes from the disc
-
-The [converter](https://github.com/openkumite/ok_toshinden2_converter) supplies 15 fighters, four costumes each,
-3,424 animation clips, 16 arenas, selection models, shadows, 75 image sheets, 619 sounds and the optional media.
-The player uses each model's rigid node hierarchy, costume variants, visibility keys, loop points and sound events.
-The title, portraits and impact sprites use artwork from the selected disc.
-
-The 60 Hz match simulation uses seven ground attacks and two airborne attacks per fighter. It samples the
-30 Hz poses to estimate reach and contact timing. Jump height follows the animation. The simulation
-limits the speed of ground attacks and straightens diagonal lunges that would miss a stationary target.
-Attack assignments, damage, guard and combo rules, CPU decisions, camera, stage boundaries, audio choices and
-UI layout are specific to this alpha. The original hit volumes and input tables remain undecoded.
-The gallery shows individual throw animations. Paired throws, secondary cloth motion, animated stages, story sequences,
-movie playback, save data and network play are unimplemented. The opening is included for archival use.
+What differs from a console: loading takes only a moment; any button skips the opening; the engine plays
+the opening movie; sound samples are interpolated linearly. The game never used a memory card, so
+nothing is saved, as on the console.
 
 ## Development
 
 - `src/` implements the shared `PakBuilder`, CLI and installable module. The engine reads `manifest.json` and
   `logic.wasm` at the root. The converter index is `assets/manifest.json`, with paths relative to `assets/`.
-- `game/` implements the local game. Run `sh build_logic.sh` to rebuild only the logic. The current pak data
-  version is 1.
+- Run `sh build_logic.sh` to rebuild only the logic. The current pak data version is 2.
 - With a sibling checkout of [ok_pak_common](https://github.com/openkumite/ok_pak_common), run
   `CARGO_ARGS=--locked sh ../ok_pak_common/build_module.sh . out` to create `out/toshinden2.builder`.
   The [CI workflow](.github/workflows/ci.yml) also uploads the module as the `builder` artifact.
@@ -120,7 +85,8 @@ movie playback, save data and network play are unimplemented. The opening is inc
   OpenKumite checkout, run `sh macos/bundle.sh` to build a local app containing your game data.
 
 Run `sh check.sh` for formatting, Clippy and tests. Optional inputs enable full and compact disc conversions,
-pak verification, module checks, a pass through every costume and clip, and headless OpenKumite renders.
+pak verification, module checks, a run of the original program from its start into fights, and headless OpenKumite
+renders.
 
 ```sh
 TOSHINDEN2_DISC="/path/to/Battle Arena Toshinden 2 (USA).cue" \

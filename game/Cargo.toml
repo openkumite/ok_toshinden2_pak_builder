@@ -1,6 +1,6 @@
 [package]
 name = "toshinden2_pak"
-description = "Local fights for the Battle Arena Toshinden 2 OpenKumite pak"
+description = "Runs the program of the Battle Arena Toshinden 2 disc on OpenKumite"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,9 +12,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
-glam = { version = "=0.34.3", features = ["libm", "scalar-math"] }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
-gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras", "KHR_materials_variants"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 kumite_sdk = { git = "https://github.com/openkumite/openkumite", branch = "main" }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
