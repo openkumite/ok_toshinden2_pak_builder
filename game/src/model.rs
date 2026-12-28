@@ -252,16 +252,21 @@ impl Model {
         (path, best.0, (best.1 + 0.30).clamp(1.15, 2.55))
     }
 
-    pub fn pose(&mut self, pos: Vec2, face: Vec2, clip: usize, tick: u32, looping: bool) -> Result<()> {
+    /// Pose the parts and report the highest visible point for the fight camera.
+    pub fn pose(&mut self, pos: Vec2, face: Vec2, clip: usize, tick: u32, looping: bool) -> Result<f32> {
         let placement =
             Mat4::from_translation(Vec3::new(pos.x, 0., pos.y)) * Mat4::from_rotation_y(face.x.atan2(face.y));
         let (world, _) = self.transforms(clip, tick, looping, placement);
+        let mut top = 0.0f32;
         for ((v, &i), out) in self.local.points.iter().zip(&self.local.owners).zip(&mut self.posed) {
             out.pos = world[i].transform_point3(v.pos.into()).to_array();
+            if world[i].x_axis.length_squared() > 0. {
+                top = top.max(out.pos[1]);
+            }
             let normal = Vec3::new(v.normal[0], v.normal[1], v.normal[2]);
             out.normal = world[i].transform_vector3(normal).normalize_or_zero().extend(0.).to_array();
         }
         ensure!(scene::mesh_move(self.meshes[0], &self.posed), "Cannot pose {}", self.file);
-        Ok(())
+        Ok(top)
     }
 }

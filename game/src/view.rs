@@ -63,15 +63,22 @@ impl View {
         self.model(0, &arena.file, 0, &[])?;
         let axis = f.axis();
         let at = f.players.map(|p| p.pos);
+        let mut top = 0.0f32;
         for (i, p) in f.players.iter().enumerate() {
             let model = self.slots[i + 1].as_mut().context("Missing fighter")?;
             let (clip, repeat) = f.styles[i].motion(p.action);
-            model.pose(p.pos, p.facing(if i == 0 { axis } else { -axis }), clip, p.frame.into(), repeat)?;
+            top = top.max(model.pose(
+                p.pos,
+                p.facing(if i == 0 { axis } else { -axis }),
+                clip,
+                p.frame.into(),
+                repeat,
+            )?);
         }
         let mid = (at[0] + at[1]) * 0.5;
         let gap = at[0].distance(at[1]);
-        let d = ((gap + 2.45) / (aspect * 0.60)).max(4.35 + gap * 0.30);
-        Ok(self.show(world(mid + axis.perp() * d, 1.32 + d * 0.05), world(mid, 0.91), &at, f.ticks))
+        let (d, aim) = framing(gap, aspect, top);
+        Ok(self.show(world(mid + axis.perp() * d, aim + 0.41 + d * 0.05), world(mid, aim), &at, f.ticks))
     }
     pub fn preview(
         &mut self,
@@ -82,13 +89,41 @@ impl View {
     ) -> Result<()> {
         self.model(0, &arena.file, 0, &[])?;
         let mut actors = vec![];
+        let mut lift = 0.;
         if let Some((fighter, pick, clip)) = actor {
             let model = self.model(1, &fighter.file, pick.costume, &fighter.clips)?;
-            model.pose(Vec2::ZERO, Vec2::Y, clip, tick, true)?;
+            let top = model.pose(Vec2::ZERO, Vec2::Y, clip, tick, true)?;
+            // Keep the gallery's manual zoom while following airborne moves.
+            if height > 0.5 {
+                lift = (top - 2.3).max(0.) * 0.8;
+            }
             actors.push(Vec2::ZERO);
         }
         let eye = Vec2::new(yaw.sin(), yaw.cos()) * distance;
-        self.show(world(eye, if actor.is_some() { 1.29 } else { 2.65 }), Vec3::Y * height, &actors, tick);
+        self.show(
+            world(eye, if actor.is_some() { 1.29 + lift } else { 2.65 }),
+            Vec3::Y * (height + lift),
+            &actors,
+            tick,
+        );
         Ok(())
+    }
+}
+
+// At a vertical field of view of 0.61 radians, reserve the upper 15% for
+// gauges and the bottom 7% for the mode label. Track the taller pose.
+fn framing(gap: f32, aspect: f32, top: f32) -> (f32, f32) {
+    let distance = ((gap + 2.45) / (aspect * 0.60)).max(4.35 + gap * 0.30).max(2.31 * top);
+    (distance, (top * 0.56).max(0.91))
+}
+
+#[test]
+fn jump_stays_below_gauges_with_floor_visible() {
+    for top in [1.6, 2.1, 3.7, 5.2] {
+        let (d, aim) = framing(1.25, 16. / 9., top);
+        let eye = aim + 0.41 + d * 0.05;
+        let angle = (eye - aim).atan2(d);
+        let screen = |y: f32| 0.5 - 0.5 * (angle + (y - eye).atan2(d)).tan() / (0.61f32 * 0.5).tan();
+        assert!(screen(top) > 0.15 && screen(0.) < 0.93);
     }
 }
