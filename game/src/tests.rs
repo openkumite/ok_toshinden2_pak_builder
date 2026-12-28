@@ -1,5 +1,5 @@
 use super::*;
-use crate::fight::{Action, CLOCK, EDGE, Phase};
+use crate::fight::{Action, EDGE, Phase};
 use crate::moves::{Attack, Move, Style};
 use sdk::Call;
 use std::{fs::File, io::BufReader};
@@ -18,16 +18,76 @@ fn close(mode: Mode) -> Fight {
             jump.contact = 46;
             jump.heights = (0..55).map(|t| 2. * (1. - ((t as f32 - 27.) / 27.).powi(2))).collect()
         }
-        for (startup, damage) in [(9, 9), (14, 14), (21, 24), (18, 16), (19, 26), (12, 18), (12, 13), (11, 17)] {
+        for (startup, damage) in
+            [(9, 9), (14, 14), (21, 24), (18, 16), (19, 26), (12, 18), (12, 13), (11, 17), (17, 20)]
+        {
             s.attacks.push(Move { clip: 0, startup, damage, reach: 1.58, path: vec![glam::Vec2::ZERO; 42] });
         }
         s
     };
-    let mut f = Fight::new(mode, [mock(), mock()]);
+    let mut f = Fight::new(mode, [mock(), mock()], Rules { button_guard: true, ..Rules::default() });
     f.phase = Phase::Play;
     f.players[0].pos.x = -0.6;
     f.players[1].pos.x = 0.6;
     f
+}
+
+#[test]
+fn four_attacks_and_directional_defense() {
+    use button::*;
+    for (pad, damage) in [(1, 9), (2, 24), (4, 14), (8, 20), (3, 26), (DOWN | 4, 16)] {
+        for i in 0..2 {
+            for guard in [true, false] {
+                let mut f = close(Mode::Versus);
+                f.rules.button_guard = false;
+                let mut held = [0u16; 2];
+                held[i] = pad;
+                let low = pad & DOWN != 0;
+                if guard {
+                    held[1 - i] = if i == 0 { RIGHT } else { LEFT } | if low { DOWN } else { 0 };
+                }
+                let mut events = vec![];
+                for _ in 0..70 {
+                    let event = f.tick(&pads(held[0], held[1]));
+                    if event != Event::None {
+                        events.push(event);
+                    }
+                }
+                assert_eq!(events, [if guard { Event::Guard } else { Event::Hit }], "input {pad} side {i}");
+                assert_eq!(f.players[1 - i].hp, if guard { 100 } else { 100 - damage });
+            }
+        }
+    }
+    let mut f = close(Mode::Versus);
+    f.rules.button_guard = false;
+    f.tick(&pads(LEFT, RIGHT));
+    assert!(f.players[0].pos.x < -0.6 && f.players[1].pos.x > 0.6);
+}
+
+#[test]
+fn custom_match_rules_survive_rounds_and_restarts() {
+    let rules = Rules { seconds: 0, wins: 3, life: [50, 125], difficulty: 7, button_guard: false };
+    let mut f = Fight::new(Mode::Versus, close(Mode::Versus).styles, rules);
+    for _ in 0..6200 {
+        f.tick(&Input::default());
+    }
+    assert_eq!(f.phase, Phase::Play);
+    assert_eq!(f.players.map(|p| p.hp), rules.life);
+    for win in 1..=3 {
+        f.players[0].hp = 0;
+        assert_eq!(f.tick(&Input::default()), Event::Finish(1));
+        assert_eq!(f.finished(), win == 3);
+        for _ in 0..240 {
+            f.tick(&Input::default());
+        }
+        assert_eq!(f.wins, [0, win]);
+        assert_eq!(f.rules, rules);
+    }
+    let mut f = Fight::new(Mode::Versus, f.styles, Rules { seconds: 99, ..rules });
+    f.tick(&key(Key::Start));
+    f.tick(&key(Key::Button(2)));
+    assert_eq!(f.time, 99 * 60);
+    assert_eq!(f.players.map(|p| p.hp), rules.life);
 }
 
 #[test]
@@ -66,7 +126,7 @@ fn practice_heals_and_pause_stops_time() {
         f.tick(&Input::default());
     }
     assert_eq!(f.players[1].hp, 100);
-    assert_eq!(f.time, CLOCK);
+    assert_eq!(f.time, 60 * 60);
 }
 
 #[test]
@@ -253,7 +313,7 @@ fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
     let mut g = Toshinden::open()?;
     let size = [960., 640.];
     g.draw(size)?;
-    for k in [Key::Start, Key::Up, Key::Start, Key::Start, Key::Button(0)] {
+    for k in [Key::Up, Key::Start, Key::Start, Key::Button(0)] {
         g.tick(&key(k))?;
     }
     assert_eq!(g.page, Page::Gallery);
@@ -285,6 +345,7 @@ fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
             Attack::Dash,
             Attack::AirStrike,
             Attack::AirKick,
+            Attack::HeavyKick,
         ] {
             let f = g.game.as_mut().unwrap();
             let m = f.styles[0].attack(attack);
@@ -295,7 +356,7 @@ fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
             g.draw(size)?;
         }
         for direction in [0, button::LEFT, button::RIGHT] {
-            let mut f = Fight::new(Mode::Practice, g.game.as_ref().unwrap().styles.clone());
+            let mut f = Fight::new(Mode::Practice, g.game.as_ref().unwrap().styles.clone(), Rules::default());
             let start = f.players[0].pos.x;
             let mut top = 0.0f32;
             for _ in 0..100 {
@@ -312,7 +373,7 @@ fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
         }
         let styles = &g.game.as_ref().unwrap().styles;
         if id == 0 {
-            let mut retreat = Fight::new(Mode::Solo, styles.clone());
+            let mut retreat = Fight::new(Mode::Solo, styles.clone(), Rules { button_guard: true, ..Rules::default() });
             for _ in 0..1200 {
                 if matches!(retreat.tick(&pads(button::LEFT, 0)), Event::Finish(_)) {
                     break;
@@ -322,7 +383,7 @@ fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
             assert_eq!(retreat.wins, [0, 1]);
             assert!(retreat.players[0].hp > 0);
         }
-        let mut demo = Fight::new(Mode::Demo, styles.clone());
+        let mut demo = Fight::new(Mode::Demo, styles.clone(), Rules::default());
         let mut ended = false;
         for _ in 0..18000 {
             let event = demo.tick(&Input::default());
@@ -336,8 +397,8 @@ fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
             }
         }
         assert!(ended && demo.finished(), "demo stalled for fighter {id}");
-        for attack in [1, 2, 8, button::DOWN | 2, button::DOWN | 8, button::RIGHT | 8] {
-            let mut f = Fight::new(Mode::Practice, styles.clone());
+        for attack in [1, 2, 4, 8, button::DOWN | 4, button::DOWN | 2, button::RIGHT | 2] {
+            let mut f = Fight::new(Mode::Practice, styles.clone(), Rules::default());
             f.players[0].pos.x = f.players[1].pos.x - 1.02;
             let mut hits = 0;
             for tick in 0..220 {
@@ -347,9 +408,9 @@ fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
             }
             assert_eq!(hits, 1, "fighter {id} ground input {attack}");
         }
-        for attack in [1, 2] {
+        for attack in [1, 4] {
             for press in [0, styles[0].jumps[1].heights.len() / 2] {
-                let mut f = Fight::new(Mode::Practice, styles.clone());
+                let mut f = Fight::new(Mode::Practice, styles.clone(), Rules::default());
                 let mut hits = 0;
                 for tick in 0..100 {
                     let pad = if tick == 0 { button::UP | button::RIGHT } else { 0 };
@@ -369,8 +430,39 @@ fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
     g.start(Mode::Versus)?;
     assert!(!g.game.as_ref().unwrap().ring_outs);
     g.draw(size)?;
-    g.bout = 0;
-    g.start(Mode::Arcade)?;
+    g.go(Page::Title);
+    g.cursor = 0;
+    for _ in 0..4 {
+        g.tick(&key(Key::Down))?;
+    }
+    g.tick(&key(Key::Start))?;
+    assert_eq!(g.page, Page::Options);
+    g.draw(size)?;
+    for k in [Key::Down, Key::Right, Key::Down, Key::Right, Key::Down, Key::Left, Key::Back] {
+        g.tick(&key(k))?;
+    }
+    assert_eq!(g.page, Page::Title);
+    for k in [Key::Up, Key::Up, Key::Start] {
+        g.tick(&key(k))?;
+    }
+    assert_eq!(g.choice(), Choice::Versus);
+    g.tick(&Input { keys: vec![(0, Key::Left), (1, Key::Down)], ..Default::default() })?;
+    assert_eq!(g.picks.map(|p| p.id), [COUNT, 5]);
+    g.draw(size)?;
+    g.tick(&Input { keys: vec![(1, Key::Button(1)), (0, Key::Button(2))], ..Default::default() })?;
+    assert_eq!(g.page, Page::Battle);
+    assert!(g.picks[0].id < COUNT);
+    assert_eq!(g.picks.map(|p| p.costume), [2, 1]);
+    let f = g.game.as_ref().unwrap();
+    assert_eq!((f.time, f.rules.wins, f.players[0].hp), (99 * 60, 3, 75));
+    assert_eq!(f.mode, Mode::Versus);
+    g.draw(size)?;
+    g.options = Default::default();
+    g.tick(&key(Key::Back))?;
+    for k in [Key::Up, Key::Start, Key::Start] {
+        g.tick(&key(k))?;
+    }
+    assert_eq!(g.choice(), Choice::Gauntlet);
     let mut seen = std::collections::BTreeSet::new();
     for _ in 1..COUNT {
         assert_ne!(g.picks[0].id, g.picks[1].id);

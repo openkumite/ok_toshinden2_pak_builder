@@ -14,6 +14,7 @@ pub enum Attack {
     Dash,
     AirStrike,
     AirKick,
+    HeavyKick,
 }
 
 #[derive(Clone)]
@@ -77,6 +78,7 @@ impl Style {
             ("Dash attack", 0, 18),
             ("Air attack", 0, 13),
             ("Air attack", 4, 17),
+            ("Attack", 6, 20),
         ] {
             let clip = find(group, slot)?;
             let (mut path, startup, reach) = model.measure(clip);

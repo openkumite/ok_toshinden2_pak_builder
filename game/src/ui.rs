@@ -1,8 +1,9 @@
 //! Use the disc's two-part logo and portrait atlas. All overlays are drawn in
 //! 640 x 480 safe coordinates, with bars extending to the viewport edges.
 use crate::{
-    MENU, Page, Toshinden,
+    COUNT, Choice, MENU, Page, Toshinden,
     fight::{Mode, Phase},
+    menu::SETTINGS,
 };
 use Align::{Center, Left, Right};
 use anyhow::{Result, ensure};
@@ -80,63 +81,134 @@ impl Screen {
             at: [0., 0., self.width, self.height],
             tint: WHITE,
         });
-        let title = g.page == Page::Title;
-        let w = if title { 302. } else { 222. };
+        self.strip(0., 480., [3, 5, 23, 68]);
+        if g.page == Page::Options {
+            self.center(50., 32., GOLD, "MATCH OPTIONS");
+            self.rect(89., 84., 462., 333., INK);
+            for (i, label) in SETTINGS.iter().enumerate() {
+                let y = 110. + i as f32 * 35.;
+                let active = i == g.options.row;
+                if active {
+                    self.highlight(96., y, 448.);
+                }
+                let color = if active { GOLD } else { WHITE };
+                if i < 7 {
+                    self.text(118., y, 17., Left, color, *label);
+                    let value = g.options.value(i);
+                    self.text(521., y, 17., Right, color, if active { format!("<  {value}  >") } else { value });
+                } else {
+                    self.center(y, 17., color, *label);
+                }
+            }
+            self.footer("Up / Down   Choose      Left / Right   Change      Esc   Done");
+            return;
+        }
+        let w = 240.;
         for i in [0., 1.] {
             self.out.push(Draw::Image {
                 texture: 2,
                 from: [0., i * 0.5, 1., 0.5],
-                at: self.at(320. + (i - 1.) * w, if title { 82. } else { 28. }, w, w * 120. / 230.),
+                at: self.at(320. + (i - 1.) * w, 16., w, w * 120. / 230.),
                 tint: WHITE,
             });
         }
-        if title {
-            let glow = 205. + 50. * (g.clock as f32 * 0.07).sin();
-            self.center(309., 25., [255, glow as u8, 98, 255], "PRESS START");
-            self.center(412., 14., WHITE, "K   Quick fight        /        J   Watch demo");
-            self.center(447., 12., DIM, "OPENKUMITE     /     LOCAL PLAY");
-        } else {
-            for (i, label) in MENU.iter().enumerate() {
-                let y = 203. + i as f32 * 43.;
-                let chosen = g.cursor == i;
-                if chosen {
-                    self.rect(179., y - 18., 282., 36., [113, 21, 42, 233]);
-                    self.rect(179., y - 18., 282., 1.5, GOLD);
-                    self.rect(179., y + 17., 282., 1.5, GOLD);
-                }
-                self.center(y, 21., if chosen { GOLD } else { WHITE }, *label);
+        self.rect(171., 154., 298., 237., [7, 11, 35, 187]);
+        for (i, choice) in MENU.iter().enumerate() {
+            let y = 174. + i as f32 * 32.5;
+            let active = g.cursor == i;
+            if active {
+                self.highlight(174., y, 292.);
             }
-            self.footer("Arrows   Choose        Enter   Confirm        Esc   Back");
+            self.center(y, 19., if active { GOLD } else { WHITE }, choice.label());
         }
+        self.center(417., 14., WHITE, "K   Quick fight          J   Watch demo");
+        self.footer("Arrows   Choose        Enter   Confirm        Esc   Quit");
+    }
+    fn highlight(&mut self, x: f32, y: f32, w: f32) {
+        self.rect(x, y - 15., w, 30., [120, 21, 40, 243]);
+        self.rect(x, y - 15., w, 1.5, GOLD);
+        self.rect(x, y + 13.5, w, 1.5, GOLD);
+        self.rect(x, y - 15., 4., 30., GOLD);
+        self.rect(x + w - 4., y - 15., 4., 30., GOLD);
     }
     fn select(&mut self, g: &Toshinden, side: usize) {
-        let p = g.picks[side];
-        let color = if side == 0 { RED } else { BLUE };
-        self.strip(0., 48., INK);
-        let who = match (side, g.cursor) {
-            (0, 4) => "GALLERY",
-            (0, _) => "PLAYER 1",
-            (_, 2) => "PLAYER 2",
-            _ => "CPU",
-        };
-        self.text(16., 24., 18., Left, color, who);
-        self.center(24., 23., WHITE, g.data.fighters[p.id].name.to_uppercase());
-        self.text(624., 24., 16., Right, GOLD, format!("COSTUME {}", p.costume + 1));
-        self.strip(322., 121., [8, 12, 35, 198]);
-        for i in 0..15 {
-            let x = 130. + (i % 5) as f32 * 76.;
-            let y = 326. + (i / 5) as f32 * 39.;
-            let c = if p.id == i {
-                GOLD
-            } else if side == 1 && g.picks[0].id == i {
-                RED
+        let choice = g.choice();
+        let pair = choice.pair();
+        let dual = choice == Choice::Versus;
+        self.strip(0., 50., INK);
+        for i in 0..if pair { 2 } else { 1 } {
+            let color = if i == 0 { RED } else { BLUE };
+            let player = if i == 0 {
+                "P1"
+            } else if dual {
+                "P2"
+            } else if choice == Choice::Practice {
+                "DUMMY"
             } else {
-                [64, 78, 124, 255]
+                "CPU"
             };
-            self.rect(x, y, 74., 37., c);
-            self.portrait(i, x + 2., y + 2., 70.);
+            let active = (dual || side == i) && !g.ready[i];
+            let x = if !pair {
+                320.
+            } else if i == 0 {
+                160.
+            } else {
+                480.
+            };
+            let p = g.picks[i];
+            let name = if p.id == COUNT { "RANDOM".into() } else { g.data.fighters[p.id].name.to_uppercase() };
+            let state = if g.ready[i] {
+                "READY"
+            } else if active {
+                "CHOOSE"
+            } else {
+                "WAITING"
+            };
+            self.text(x, 13., 12., Center, color, format!("{player}    {state}"));
+            self.text(x, 32., 19., Center, if active { GOLD } else { WHITE }, name);
         }
-        self.footer("Arrows   Fighter       U / I   Costume       Enter   Confirm       Esc   Back");
+        self.strip(291., 152., [4, 8, 31, 187]);
+        for id in 0..=COUNT {
+            let x = 166. + (id % 4) as f32 * 77.;
+            let y = 295. + (id / 4) as f32 * 37.;
+            let a = g.picks[0].id == id;
+            let b = pair && g.picks[1].id == id;
+            self.rect(
+                x,
+                y,
+                74.,
+                35.,
+                if a {
+                    RED
+                } else if b {
+                    BLUE
+                } else {
+                    [68, 75, 108, 255]
+                },
+            );
+            if a && b {
+                self.rect(x + 37., y, 37., 35., BLUE);
+            }
+            if id == COUNT {
+                self.rect(x + 2., y + 2., 70., 31., INK);
+                self.text(x + 37., y + 17., 25., Center, GOLD, "?");
+            } else {
+                self.portrait(id, x + 3., y + 1., 68.);
+            }
+            if a {
+                self.rect(x, y, 19., 13., [170, 22, 41, 255]);
+                self.text(x + 9., y + 6., 10., Center, WHITE, "1P");
+            }
+            if b {
+                self.rect(x + 55., y + 22., 19., 13., [25, 85, 191, 255]);
+                self.text(x + 65., y + 28., 10., Center, WHITE, if dual { "2P" } else { "C" });
+            }
+        }
+        self.footer(if dual {
+            "P1   WASD + F / G / V / B        P2   Arrows + attack        Esc   Back"
+        } else {
+            "Arrows   Fighter       U / I / J / K   Pick costume       Enter   Confirm       Esc   Back"
+        });
     }
     fn battle(&mut self, g: &Toshinden, f: &crate::fight::Fight) {
         self.strip(0., 73., [6, 10, 27, 174]);
@@ -156,13 +228,14 @@ impl Screen {
             );
             self.rect(x, 37., 264., 15., [10, 11, 20, 255]);
             self.rect(x + 2., 39., 260., 11., [100, 25, 31, 255]);
-            let trail = f32::from(p.health_trail) * 2.6;
+            let unit = 260. / f32::from(f.rules.life[i]);
+            let trail = f32::from(p.health_trail) * unit;
             self.rect(if left { x + 2. } else { x + 262. - trail }, 39., trail, 11., [240, 74, 49, 255]);
-            let w = p.hp as f32 * 2.6;
+            let w = p.hp as f32 * unit;
             let start = if left { x + 2. } else { x + 262. - w };
             self.rect(start, 39., w, 11., if p.hp > 23 { [244, 181, 46, 255] } else { RED });
             self.rect(start, 39., w, 3., [255, 242, 160, 255]);
-            for win in 0..2 {
+            for win in 0..f.rules.wins {
                 self.rect(
                     if left { x + 244. - win as f32 * 22. } else { x + win as f32 * 22. },
                     56.,
@@ -189,10 +262,14 @@ impl Screen {
             33.,
             36.,
             GOLD,
-            if f.mode == Mode::Practice { "--".into() } else { format!("{:02}", f.time.div_ceil(60)) },
+            if f.mode == Mode::Practice || f.rules.seconds == 0 {
+                "--".into()
+            } else {
+                format!("{:02}", f.time.div_ceil(60))
+            },
         );
         let label = match f.mode {
-            Mode::Arcade => format!("ARCADE   {} / 14", g.bout + 1),
+            Mode::Arcade => format!("{}   {} / {}", g.choice().label(), g.bout + 1, g.course_len()),
             Mode::Solo => "VS CPU".into(),
             Mode::Versus => "VS PLAYER".into(),
             Mode::Practice => "PRACTICE".into(),
@@ -234,7 +311,16 @@ impl Screen {
             }
             if f.mode != Mode::Versus {
                 self.center(368., 15., WHITE, "Up   Jump      Down   Crouch      L / O   Sidestep");
-                self.center(392., 15., WHITE, "U   Strike      I   Kick      J   Guard      K   Heavy");
+                self.center(
+                    392.,
+                    15.,
+                    WHITE,
+                    if f.rules.button_guard {
+                        "U   Strike      I   Kick      J   Guard      K   Heavy"
+                    } else {
+                        "U / I   Weapons     J / K   Kicks     Hold back to guard"
+                    },
+                );
             }
             self.footer("Enter   Confirm        J   Restart match        Esc   Title");
         }
@@ -265,7 +351,7 @@ pub fn draw(g: &Toshinden, [w, h]: [f32; 2], cam: Option<&Scene>) -> Vec<Draw> {
     let mut s =
         Screen { out: vec![], scale, x: (w - 640. * scale) * 0.5, y: (h - 480. * scale) * 0.5, width: w, height: h };
     match g.page {
-        Page::Title | Page::Mode => s.title(g),
+        Page::Title | Page::Options => s.title(g),
         Page::Select(i) => s.select(g, i),
         Page::Arena => {
             s.strip(0., 61., INK);

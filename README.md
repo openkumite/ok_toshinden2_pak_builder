@@ -4,7 +4,7 @@ Build a standalone [OpenKumite](https://github.com/openkumite/openkumite) pak fr
 (SLUS-00220)**. The builder runs locally. The pak contains converted assets and Rust game logic compiled to
 WebAssembly. It runs without a PlayStation BIOS or emulator.
 
-**Alpha 0.2.0** includes local matches, an arcade ladder, practice and a motion gallery. The combat rules
+**Alpha 0.3.0** includes local matches, an arcade ladder, practice and a motion gallery. The combat rules
 are approximate. This repository contains no game data. Please keep your disc image and the resulting pak private.
 
 ## Build and play
@@ -39,45 +39,53 @@ out of the pak after the converter reads them, so they still require an intact d
 
 ## Controls
 
-Press **Enter** at the title to select a mode. **K** starts a quick CPU match. **J** starts a demo.
-Press Enter during the demo to take over. Use the arrows to choose fighters and arenas, **U / I** to
-change costumes, **Enter** to confirm and **Esc** to go back.
+Choose a mode on the title screen with the arrow keys and press **Enter**. **K** starts a quick CPU match
+and **J** starts a demo. Press Enter during a demo to take over.
 
-| Action | Solo keyboard | Pad |
+On the roster, move to a fighter or the **?** for a random pick. Press **U / I / J / K** to confirm with one
+of four costumes, or **Enter** to confirm the current costume. In VS Player, both players choose at the same
+time. On one keyboard, P1 uses WASD with F, G, V, B and P2 uses the arrows with semicolon, quote, period,
+slash. Both can use gamepads.
+
+| Default action | Solo keyboard | Pad |
 | --- | --- | --- |
 | Approach or retreat | Left / Right | Left / Right |
 | Jump | Up, optionally with Left / Right | Up, optionally with Left / Right |
 | Crouch | Down | Down |
 | Sidestep | L / O | R1 / L1 |
-| Quick strike | U | 1 |
-| Kick | I | 2 |
-| Guard | J | 3 |
-| Heavy attack | K | 4 |
-| Jumping strike or kick | U or I while jumping | 1 or 2 while jumping |
-| Sweep | Down + I | Down + 2 |
-| Low guard | Down + J | Down + 3 |
-| Special | Down + K or U + I | Down + 4 or 1 + 2 |
-| Dash attack | Toward opponent + K | Toward + 4 |
+| Light / heavy weapon | U / I | 1 / 2 |
+| Light / heavy kick | J / K | 3 / 4 |
+| Standing guard | Hold away from the opponent during an attack | Back |
+| Low guard | Down + away | Down + Back |
+| Jumping weapon / kick | U or J while jumping | 1 or 3 while jumping |
+| Sweep | Down + J or K | Down + 3 or 4 |
+| Special | Down + I or U + I | Down + 2 or 1 + 2 |
+| Dash attack | Toward opponent + I | Toward + 2 |
 | Pause or confirm | Enter | Start |
 | Restart while paused | J | 3 |
 | Return to title during a match | Esc | Back |
 
-**Combat** lets you duck under quick strikes and jump over sweeps. Use standing guard against jumping
-attacks and low guard against sweeps. Heavy hits and sweeps knock opponents down. A fighter is protected
-while getting back up. You can start an air attack at takeoff or during the jump.
+**Options** changes CPU level, round duration (30, 60, 99 seconds or unlimited), wins required (1–3),
+life per player (50–150%), controls and arena selection for this session. The defaults are CPU level 4,
+60 seconds, two wins and 100% life. Choose **Guard Button** for the earlier control layout with U to strike,
+I to kick, J to guard and K for a heavy attack. In that layout, hold Down with I for a sweep, J for a low
+guard or K for a special. Hold forward with K for a dash attack.
 
-**Arcade** pits your fighter against the other 14 in sequence. Win two rounds per match. Each round
-lasts 30 seconds. Win by knockout, ring-out or a health lead at time up. Draws score no point.
-Press Enter after a match to advance or retry. Clearing the ladder plays the chosen fighter's ending audio
-if included.
+**Combat** lets you duck under quick strikes and jump over sweeps. Use standing guard against jumping
+attacks and low guard against sweeps. Heavy weapon hits and sweeps knock opponents down. A fighter is
+protected while getting up. You can start an air attack at takeoff or during the jump.
+
+**Arcade** gives you eight opponents in a shuffled order. **Gauntlet** takes you through all 14 opponents.
+Win by knockout, ring-out or a health lead at time up. Draws score no point. Press Enter after a match to
+advance or retry. Clearing the ladder plays the chosen fighter's ending audio if included.
 
 **Ring-outs** apply on the 15 regular platforms. An EDGE warning appears below your health bar near the
 boundary. An unblocked hit can send you over the edge even when you have more health. Walking and
 blocking keep you on the platform. The ending backdrop and practice mode disable ring-outs.
 
-**VS CPU** and **VS Player** let you pick both fighters and the arena. On one shared keyboard, P1 uses WASD
-and F, G, V, B. P2 uses the arrows and the semicolon, quote, period and slash keys. Sidestep with L / O
-for P1 or backslash / comma for P2. Both can use gamepads.
+**VS CPU**, **VS Player** and **Practice** use the second fighter's arena by default. Set **Arena** to
+**Select** in Options to choose a stage after both fighters are ready. Use Left / Right to browse and
+Enter to confirm. In VS Player, P1 sidesteps with L / O and P2 uses backslash / comma.
 
 **Practice** has no timer. The opponent stands still and recovers after two seconds without a hit.
 
@@ -91,7 +99,7 @@ The [converter](https://github.com/openkumite/ok_toshinden2_converter) supplies 
 The player uses each model's rigid node hierarchy, costume variants, visibility keys, loop points and sound events.
 The title, portraits and impact sprites use artwork from the selected disc.
 
-The 60 Hz match simulation uses six ground attacks and two airborne attacks per fighter. It samples the
+The 60 Hz match simulation uses seven ground attacks and two airborne attacks per fighter. It samples the
 30 Hz poses to estimate reach and contact timing. Jump height follows the animation. The simulation
 limits the speed of ground attacks and straightens diagonal lunges that would miss a stationary target.
 Attack assignments, damage, guard and combo rules, CPU decisions, camera, stage boundaries, audio choices and

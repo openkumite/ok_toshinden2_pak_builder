@@ -3,7 +3,37 @@ use crate::moves::{Attack, Style};
 use glam::Vec2;
 use kumite_sdk::{Input, Key, button::*};
 
-pub const CLOCK: u16 = 30 * 60;
+// Internal controls use the original OpenKumite bindings plus a fourth attack.
+const STRONG_KICK: u16 = 1 << 15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    pub seconds: u16,
+    pub wins: u8,
+    pub difficulty: u8,
+    pub life: [u8; 2],
+    pub button_guard: bool,
+}
+impl Default for Rules {
+    fn default() -> Self {
+        Self { seconds: 60, wins: 2, difficulty: 4, life: [100; 2], button_guard: false }
+    }
+}
+
+// Preserve double-button commands while separating weapon and kick strengths.
+fn four_button(pad: u16, back: u16, threatened: bool) -> u16 {
+    let mut bits = pad & !15;
+    bits |= match pad & 15 {
+        0 if threatened && pad & back != 0 => 4,
+        0 => 0,
+        1 => 1,
+        2 => 8,
+        4 => 2,
+        8 => STRONG_KICK,
+        _ => 3,
+    };
+    bits
+}
 const READY: u16 = 80;
 const GAP: f32 = 0.85;
 // The regular arena floor meshes span approximately -7.76 to +7.76 on X and Z.
@@ -64,15 +94,15 @@ pub struct Player {
 }
 
 impl Player {
-    fn new(x: f32) -> Self {
+    fn new(x: f32, hp: u8) -> Self {
         Self {
             pos: Vec2::new(x, 0.),
-            hp: 100,
+            hp,
             action: Action::Idle,
             frame: 0,
             combo: 0,
             chain: 0,
-            health_trail: 100,
+            health_trail: hp,
             height: 0.,
             flight: None,
             jump_buffer: 0,
@@ -124,6 +154,8 @@ impl Player {
         let low = pad & DOWN != 0;
         let attack = if press & 3 == 3 || (low && press & 8 != 0) {
             Some(Attack::Special)
+        } else if press & STRONG_KICK != 0 {
+            Some(if low { Attack::Sweep } else { Attack::HeavyKick })
         } else if press & 8 != 0 && pad & toward != 0 {
             Some(Attack::Dash)
         } else if press & 8 != 0 {
@@ -166,7 +198,7 @@ impl Player {
         if matches!(self.action, Action::Jump(_)) {
             if let Some((a, _)) = self.buffer.take() {
                 flight.pending = Some(match a {
-                    Attack::Kick | Attack::Sweep => Attack::AirKick,
+                    Attack::Kick | Attack::HeavyKick | Attack::Sweep => Attack::AirKick,
                     _ => Attack::AirStrike,
                 });
             }
@@ -292,6 +324,7 @@ pub enum Phase {
 
 pub struct Fight {
     pub mode: Mode,
+    pub rules: Rules,
     pub players: [Player; 2],
     pub wins: [u8; 2],
     pub phase: Phase,
@@ -322,15 +355,16 @@ pub enum Event {
 }
 
 impl Fight {
-    pub fn new(mode: Mode, styles: [Style; 2]) -> Self {
+    pub fn new(mode: Mode, styles: [Style; 2], rules: Rules) -> Self {
         Self {
             mode,
+            rules,
             styles,
-            players: [Player::new(-1.23), Player::new(1.23)],
+            players: [Player::new(-1.23, rules.life[0]), Player::new(1.23, rules.life[1])],
             ring_outs: mode != Mode::Practice,
             phase: if mode == Mode::Practice { Phase::Play } else { Phase::Ready(READY) },
             wins: [0; 2],
-            time: CLOCK,
+            time: rules.seconds * 60,
             paused: false,
             previous: [0; 2],
             freeze: 0,
@@ -351,7 +385,7 @@ impl Fight {
         (a != b).then_some(usize::from(a < b))
     }
     pub fn finished(&self) -> bool {
-        self.wins.contains(&2)
+        self.wins.contains(&self.rules.wins)
     }
     fn ai(&mut self, i: usize) -> u16 {
         if self.think[i] > 0 {
@@ -363,7 +397,8 @@ impl Fight {
         let [a, b] = [self.players[i], self.players[1 - i]];
         let gap = a.pos.distance(b.pos);
         let approach = if i == 0 { RIGHT } else { LEFT };
-        self.think[i] = 8 + (r % 9) as u8;
+        let level = self.rules.difficulty;
+        self.think[i] = 16 - 2 * level + (r % 9) as u8;
         self.cpu[i] = if a.flight.is_some() {
             if r < 50 { 1 } else { 2 }
         } else if a.near_edge() && r < 40 {
@@ -372,7 +407,7 @@ impl Fight {
             approach | UP | 2
         } else if gap > 1.35 {
             approach
-        } else if matches!(b.action, Action::Attack(_)) && r < 39 {
+        } else if matches!(b.action, Action::Attack(_)) && r < 11 + 7 * u32::from(level) {
             4 | if b.action == Action::Attack(Attack::Sweep) && r < 30 { DOWN } else { 0 }
         } else {
             match r {
@@ -388,7 +423,8 @@ impl Fight {
                 25..=29 => TARGET,
                 30..=36 => 4,
                 37..=57 => 1,
-                58..=73 => 2,
+                58..=67 => 2,
+                68..=73 => STRONG_KICK,
                 74..=82 => DOWN | 2,
                 83..=90 => DOWN | 8,
                 _ => 8,
@@ -486,7 +522,7 @@ impl Fight {
             target.knockdown = matches!(kind, Attack::Power | Attack::Sweep) || b.height > 0.3;
             let distance = match kind {
                 Attack::Power => 1.35,
-                Attack::Dash | Attack::Special => 0.92,
+                Attack::Dash | Attack::Special | Attack::HeavyKick => 0.92,
                 Attack::Sweep | Attack::AirKick => 0.6,
                 _ => 0.46,
             };
@@ -499,7 +535,7 @@ impl Fight {
         sound
     }
     fn next_round(&mut self) {
-        let mut next = Self::new(self.mode, std::mem::take(&mut self.styles));
+        let mut next = Self::new(self.mode, std::mem::take(&mut self.styles), self.rules);
         next.ring_outs = self.ring_outs;
         next.wins = self.wins;
         next.round = self.round.saturating_add(1);
@@ -530,7 +566,7 @@ impl Fight {
         if self.paused {
             if key(Key::Button(2)) {
                 let ring_outs = self.ring_outs;
-                *self = Self::new(self.mode, std::mem::take(&mut self.styles));
+                *self = Self::new(self.mode, std::mem::take(&mut self.styles), self.rules);
                 self.ring_outs = ring_outs;
             }
             return Event::None;
@@ -569,6 +605,16 @@ impl Fight {
         }
         let axis = self.axis();
         let mut pads = [input.pads[0], input.pads[1]];
+        if !self.rules.button_guard {
+            for (i, pad) in pads.iter_mut().enumerate() {
+                let p = self.players[1 - i];
+                let threat = match p.action {
+                    Action::Attack(kind) => p.frame <= self.styles[1 - i].attack(kind).startup + 7,
+                    _ => false,
+                };
+                *pad = four_button(*pad, if i == 0 { LEFT } else { RIGHT }, threat);
+            }
+        }
         if self.mode == Mode::Demo {
             pads[0] = self.ai(0);
         }
@@ -601,12 +647,12 @@ impl Fight {
         if self.mode == Mode::Practice {
             self.quiet = self.quiet.saturating_add(1);
             if self.quiet > 120 {
-                self.players[1].hp = 100;
-                self.players[1].health_trail = 100;
+                self.players[1].hp = self.rules.life[1];
+                self.players[1].health_trail = self.rules.life[1];
             }
         } else {
             self.time = self.time.saturating_sub(1);
-            if self.ring_out() || self.time == 0 || self.players.iter().any(|p| p.hp == 0) {
+            if self.ring_out() || (self.rules.seconds > 0 && self.time == 0) || self.players.iter().any(|p| p.hp == 0) {
                 self.phase = Phase::Result(0);
                 for p in &mut self.players {
                     p.height = 0.;

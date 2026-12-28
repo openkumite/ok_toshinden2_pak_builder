@@ -91,6 +91,19 @@ impl View {
         let (d, aim) = framing(gap, aspect, top);
         Ok(self.show(world(mid + axis.perp() * d, aim + 0.41 + d * 0.05), world(mid, aim), &at, f.ticks))
     }
+    pub fn pair(&mut self, arena: &Arena, pair: [(&Fighter, Pick); 2], tick: u32) -> Result<()> {
+        self.model(0, &arena.file, 0, &[])?;
+        let at = [Vec2::new(-1.14, 0.), Vec2::new(1.14, 0.)];
+        for (i, (actor, pick)) in pair.into_iter().enumerate() {
+            let model = self.model(i + 1, &actor.file, pick.costume, &actor.clips)?;
+            let angle = (0.40 + 0.25 * (tick as f32 * 0.024).sin()) * if i == 0 { 1. } else { -1. };
+            let face = Vec2::new(angle.sin(), angle.cos());
+            let clip = actor.clips.iter().position(|c| c.group == "Stand").unwrap_or(0);
+            model.pose(world(at[i] + face.rotate(model.origin(clip)), 0.), face, clip, tick, true)?;
+        }
+        self.show(Vec3::new(0., 1.29, 6.32), Vec3::Y * 0.43, &at, tick);
+        Ok(())
+    }
     pub fn preview(
         &mut self,
         arena: &Arena,

@@ -1,20 +1,19 @@
 //! Local matches and motion gallery using the player's converted disc assets.
 mod fight;
+mod menu;
 mod model;
 mod moves;
 mod ui;
 mod view;
 
 use anyhow::{Context, Result, ensure};
-use fight::{Event, Fight, Mode};
+use fight::{Event, Fight, Mode, Rules};
 use kumite_sdk::{self as sdk, Game, Input, Key, MusicFile, SoundFile, button};
+use menu::{Choice, MENU, Options};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 const COUNT: usize = 15;
-const MENU: [&str; 5] = ["ARCADE", "VS CPU", "VS PLAYER", "PRACTICE", "MOTION GALLERY"];
-const MODES: [Mode; 4] = [Mode::Arcade, Mode::Solo, Mode::Versus, Mode::Practice];
-
 fn read(file: &str) -> Result<Vec<u8>> {
     sdk::file(&format!("assets/{file}")).with_context(|| format!("Missing {file}"))
 }
@@ -104,7 +103,7 @@ struct Pick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Title,
-    Mode,
+    Options,
     Select(usize),
     Arena,
     Battle,
@@ -118,6 +117,9 @@ struct Toshinden {
     view: view::View,
     page: Page,
     cursor: usize,
+    options: Options,
+    ready: [bool; 2],
+    course: Vec<usize>,
     picks: [Pick; 2],
     arena: usize,
     clock: u32,
@@ -139,6 +141,9 @@ impl Toshinden {
             view: Default::default(),
             page: Page::Title,
             cursor: 0,
+            options: Options::default(),
+            ready: [false; 2],
+            course: vec![],
             picks: DEFAULTS,
             arena: 0,
             clock: 0,
@@ -156,7 +161,7 @@ impl Toshinden {
         let audio = match self.page {
             Page::Battle => self.data.music.get(self.arena),
             Page::Ending => self.data.endings.get(self.picks[0].id),
-            Page::Title | Page::Mode => self.data.music.get(15),
+            Page::Title | Page::Options => self.data.music.get(15),
             _ => self.data.music.get(16),
         };
         let file = audio.map(|a| a.file.as_str());
@@ -178,7 +183,10 @@ impl Toshinden {
         self.clock = 0;
         if page != Page::Battle {
             self.game = None;
-            sdk::share_keyboard(false);
+            if let Page::Select(side) = page {
+                self.ready = [side == 1, false];
+            }
+            sdk::share_keyboard(matches!(page, Page::Select(_)) && self.choice() == Choice::Versus);
             sdk::duck(false);
         }
         sdk::release_keys();
@@ -186,8 +194,7 @@ impl Toshinden {
     }
     fn start(&mut self, mode: Mode) -> Result<()> {
         if mode == Mode::Arcade {
-            let hero = self.picks[0].id;
-            let id = (0..COUNT).filter(|&i| i != hero).nth(self.bout).context("Invalid match")?;
+            let id = *self.course.get(self.bout).context("Invalid match")?;
             self.picks[1] = Pick { id, costume: 0 };
             self.arena = id;
         }
@@ -195,13 +202,13 @@ impl Toshinden {
             self.picks[1].costume = (self.picks[0].costume + 1) % 4;
         }
         if matches!(mode, Mode::Solo | Mode::Demo) {
-            self.cursor = 1
+            self.cursor = Choice::Cpu as usize
         }
         let mut style = |side: usize| {
             let p = self.picks[side];
             self.view.prepare(side, &self.data.fighters[p.id], p)
         };
-        let mut fight = Fight::new(mode, [style(0)?, style(1)?]);
+        let mut fight = Fight::new(mode, [style(0)?, style(1)?], self.options.rules);
         // The optional ending backdrop has no raised square platform.
         fight.ring_outs &= self.arena < COUNT;
         self.game = Some(fight);
@@ -267,9 +274,9 @@ impl Toshinden {
             Event::Leave => self.go(Page::Title),
             Event::Continue => {
                 let mode = game.mode;
-                if mode == Mode::Arcade && game.wins[0] == 2 {
+                if mode == Mode::Arcade && game.wins[0] == game.rules.wins {
                     self.bout += 1;
-                    if self.bout == COUNT - 1 {
+                    if self.bout == self.course_len() {
                         self.go(Page::Ending);
                         return Ok(());
                     }
@@ -284,85 +291,6 @@ impl Toshinden {
         self.arena = 0;
         self.start(mode)
     }
-    fn menu(&mut self, key: Key) -> Result<()> {
-        let by = if matches!(key, Key::Left | Key::Up | Key::Button(0)) { -1 } else { 1 };
-        let confirm = matches!(key, Key::Start | Key::Button(2 | 3));
-        let back = key == Key::Back;
-        play(if confirm { "sounds/comse/001.wav" } else { "sounds/comse/003.wav" }, 0.33);
-        match self.page {
-            Page::Title => match key {
-                Key::Button(2) => self.quick(Mode::Demo)?,
-                Key::Button(3) => self.quick(Mode::Solo)?,
-                Key::Back => sdk::exit(""),
-                _ => {
-                    self.cursor = 0;
-                    self.go(Page::Mode)
-                }
-            },
-            Page::Mode => match key {
-                Key::Up | Key::Down | Key::Left | Key::Right => self.cursor = cycle(self.cursor, by, MENU.len()),
-                Key::Back => self.go(Page::Title),
-                _ if confirm => {
-                    self.bout = 0;
-                    self.picks = DEFAULTS;
-                    self.go(Page::Select(0))
-                }
-                _ => {}
-            },
-            Page::Select(side) => {
-                let p = &mut self.picks[side];
-                match key {
-                    Key::Up | Key::Down => p.id = cycle(p.id, 5 * by, COUNT),
-                    Key::Left | Key::Right => p.id = cycle(p.id, by, COUNT),
-                    Key::Button(0 | 1) => p.costume = cycle(p.costume, by, 4),
-                    _ if back => self.go(if side == 1 { Page::Select(0) } else { Page::Mode }),
-                    _ if confirm => {
-                        if self.cursor == 4 {
-                            self.clip = 0;
-                            self.paused = false;
-                            self.yaw = 0.45;
-                            self.zoom = 4.25;
-                            self.arena = p.id;
-                            self.go(Page::Gallery);
-                        } else if self.cursor == 0 {
-                            self.start(Mode::Arcade)?
-                        } else if side == 0 {
-                            self.go(Page::Select(1))
-                        } else {
-                            self.arena = p.id;
-                            self.go(Page::Arena)
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Page::Arena => match key {
-                Key::Up | Key::Down | Key::Left | Key::Right => {
-                    self.arena = cycle(self.arena, by, self.data.arenas.len())
-                }
-                Key::Back => self.go(Page::Select(1)),
-                _ if confirm => self.start(MODES[self.cursor])?,
-                _ => {}
-            },
-            Page::Gallery => match key {
-                Key::Button(0 | 1) => {
-                    self.clip = cycle(self.clip, by, self.data.fighters[self.picks[0].id].clips.len());
-                    self.clock = 0;
-                }
-                Key::Button(2) => self.paused = !self.paused,
-                Key::Button(3) => self.arena = cycle(self.arena, 1, self.data.arenas.len()),
-                Key::Back | Key::Start => self.go(Page::Select(0)),
-                _ => {}
-            },
-            Page::Ending => {
-                if confirm || back {
-                    self.go(Page::Title)
-                }
-            }
-            Page::Battle => {}
-        }
-        Ok(())
-    }
     fn tick(&mut self, input: &Input) -> Result<()> {
         if self.page == Page::Battle {
             self.battle(input)?
@@ -376,8 +304,17 @@ impl Toshinden {
             if self.page != Page::Gallery || !self.paused {
                 self.clock = self.clock.wrapping_add(1)
             }
-            if let Some(&(_, key)) = input.keys.first() {
-                self.menu(key)?
+            if !input.keys.is_empty() {
+                let here = self.page;
+                for &(seat, key) in &input.keys {
+                    self.menu(usize::from(seat), key)?;
+                    if self.page != here
+                        || key == Key::Back
+                        || !(matches!(here, Page::Select(_)) && self.choice() == Choice::Versus)
+                    {
+                        break;
+                    }
+                }
             } else if self.page == Page::Title && self.clock >= 720 {
                 self.quick(Mode::Demo)?
             }
@@ -396,7 +333,7 @@ impl Toshinden {
     fn draw(&mut self, size: [f32; 2]) -> Result<()> {
         let mut camera = None;
         let stage = &self.data.arenas[self.arena];
-        let p = self.picks[0];
+        let p = self.preview_pick(0);
         let fighter = &self.data.fighters[p.id];
         let t = self.clock as f32;
         match self.page {
@@ -415,8 +352,16 @@ impl Toshinden {
                 self.view.preview(&self.data.arenas[COUNT], Some((fighter, p, win)), [0.45, 4.5, 1.], self.clock)?
             }
             Page::Arena => self.view.preview(stage, None, [t * 0.004, 5.7, 1.], self.clock)?,
+            Page::Select(_) if self.choice().pair() => {
+                let p2 = self.preview_pick(1);
+                self.view.pair(
+                    &self.data.arenas[COUNT],
+                    [(fighter, p), (&self.data.fighters[p2.id], p2)],
+                    self.clock,
+                )?;
+            }
             Page::Select(i) => {
-                let who = self.picks[i];
+                let who = self.preview_pick(i);
                 self.view.preview(
                     &self.data.arenas[who.id],
                     Some((&self.data.fighters[who.id], who, 0)),
