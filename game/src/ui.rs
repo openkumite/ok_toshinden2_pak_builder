@@ -156,6 +156,8 @@ impl Screen {
             );
             self.rect(x, 37., 264., 15., [10, 11, 20, 255]);
             self.rect(x + 2., 39., 260., 11., [100, 25, 31, 255]);
+            let trail = f32::from(p.health_trail) * 2.6;
+            self.rect(if left { x + 2. } else { x + 262. - trail }, 39., trail, 11., [240, 74, 49, 255]);
             let w = p.hp as f32 * 2.6;
             let start = if left { x + 2. } else { x + 262. - w };
             self.rect(start, 39., w, 11., if p.hp > 23 { [244, 181, 46, 255] } else { RED });
@@ -168,6 +170,9 @@ impl Screen {
                     6.,
                     if win < f.wins[i] { color } else { [78, 82, 108, 255] },
                 );
+            }
+            if f.ring_outs && p.near_edge() && f.phase == Phase::Play {
+                self.text(if left { 18. } else { 622. }, 60., 12., if left { Left } else { Right }, GOLD, "EDGE");
             }
             if p.combo > 1 {
                 self.text(
@@ -195,12 +200,18 @@ impl Screen {
         };
         self.center(460., 14., WHITE, label);
         match f.phase {
-            Phase::Ready(n) => {
+            Phase::Ready(n) if !f.paused => {
                 self.center(208., 37., GOLD, if n < 26 { "FIGHT".into() } else { format!("ROUND {}", f.round) })
             }
-            Phase::Result(n) => {
+            Phase::Result(n) if !f.paused => {
                 let verdict = if n < 42 {
-                    if f.time == 0 { "TIME UP".into() } else { "K.O.".into() }
+                    if f.ring_out() {
+                        "RING OUT".into()
+                    } else if f.players.iter().any(|p| p.hp == 0) {
+                        "K.O.".into()
+                    } else {
+                        "TIME UP".into()
+                    }
                 } else if let Some(i) = f.winner() {
                     format!("{} WINS", g.data.fighters[g.picks[i].id].name.to_uppercase())
                 } else {
@@ -221,6 +232,10 @@ impl Screen {
             for (i, item) in ["RESUME", "FIGHTER SELECT", "TITLE"].iter().enumerate() {
                 self.center(209. + i as f32 * 34., 18., if i == g.pause_choice { GOLD } else { WHITE }, *item);
             }
+            if f.mode != Mode::Versus {
+                self.center(368., 15., WHITE, "Up   Jump      Down   Crouch      L / O   Sidestep");
+                self.center(392., 15., WHITE, "U   Strike      I   Kick      J   Guard      K   Heavy");
+            }
             self.footer("Enter   Confirm        J   Restart match        Esc   Title");
         }
     }
@@ -228,7 +243,7 @@ impl Screen {
         let eye = Vec3::from(scene.eye);
         let forward = (Vec3::from(scene.target) - eye).normalize();
         let right = forward.cross(Vec3::Y).normalize();
-        let spot = Vec3::new(h.point.x, if h.low { 0.36 } else { 1.02 }, h.point.y) - eye;
+        let spot = Vec3::new(h.point.x, h.height, h.point.y) - eye;
         let pt = Vec2::new(spot.dot(right), -spot.dot(right.cross(forward))) * self.height * 0.5
             / (spot.dot(forward) * (scene.fov * 0.5).tan())
             + Vec2::new(self.width, self.height) * 0.5;

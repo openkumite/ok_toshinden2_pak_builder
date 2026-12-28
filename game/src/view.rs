@@ -7,6 +7,7 @@ use kumite_sdk::scene::{self, Light, Scene, Shadow};
 #[derive(Default)]
 pub struct View {
     slots: [Option<Model>; 3],
+    previous_top: Option<(u32, f32)>,
 }
 fn world(p: Vec2, y: f32) -> Vec3 {
     Vec3::new(p.x, y, p.y)
@@ -26,6 +27,7 @@ impl View {
         Ok(())
     }
     pub fn prepare(&mut self, side: usize, fighter: &Fighter, pick: Pick) -> Result<Style> {
+        self.previous_top = None;
         let model = self.model(side + 1, &fighter.file, pick.costume, &fighter.clips)?;
         Style::load(model, &fighter.clips)
     }
@@ -67,16 +69,25 @@ impl View {
         for (i, p) in f.players.iter().enumerate() {
             let model = self.slots[i + 1].as_mut().context("Missing fighter")?;
             let (clip, repeat) = f.styles[i].motion(p.action);
+            let facing = p.facing(if i == 0 { axis } else { -axis });
             top = top.max(model.pose(
-                p.pos,
-                p.facing(if i == 0 { axis } else { -axis }),
+                world(p.draw_pos() + facing.rotate(model.origin(clip)), p.lift()),
+                facing,
                 clip,
-                p.frame.into(),
+                p.motion_tick(),
                 repeat,
             )?);
         }
         let mid = (at[0] + at[1]) * 0.5;
         let gap = at[0].distance(at[1]);
+        // Open up immediately for high jumps. Ease back after a landing
+        // or a raised weapon so the framing doesn't snap on clip changes.
+        if let Some((then, old)) = self.previous_top
+            && let Some(dt) = f.ticks.checked_sub(then)
+        {
+            top = top.max(old - 0.065 * dt as f32);
+        }
+        self.previous_top = Some((f.ticks, top));
         let (d, aim) = framing(gap, aspect, top);
         Ok(self.show(world(mid + axis.perp() * d, aim + 0.41 + d * 0.05), world(mid, aim), &at, f.ticks))
     }
@@ -92,7 +103,7 @@ impl View {
         let mut lift = 0.;
         if let Some((fighter, pick, clip)) = actor {
             let model = self.model(1, &fighter.file, pick.costume, &fighter.clips)?;
-            let top = model.pose(Vec2::ZERO, Vec2::Y, clip, tick, true)?;
+            let top = model.pose(Vec3::ZERO, Vec2::Y, clip, tick, true)?;
             // Keep the gallery's manual zoom while following airborne moves.
             if height > 0.5 {
                 lift = (top - 2.3).max(0.) * 0.8;

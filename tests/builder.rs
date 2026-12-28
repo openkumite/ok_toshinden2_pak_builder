@@ -175,5 +175,11 @@ fn render_with_openkumite() -> Result<()> {
     let fight = render("128", "8,0,1")?;
     let pause = render("201", "8,0,1,256")?;
     assert!(title != select && select != fight && pause != fight);
+    let practice = "256,16,0,16,256,0,256,0,256,0,256,0";
+    let jump = render("747", &format!("{practice},144"))?;
+    let crouch = render("747", &format!("{practice},32"))?;
+    let guard = render("747", &format!("{practice},36"))?;
+    let sidestep = render("747", &format!("{practice},512"))?;
+    assert!(jump != crouch && crouch != guard && sidestep != jump && sidestep != guard);
     Ok(())
 }

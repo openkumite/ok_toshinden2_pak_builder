@@ -4,7 +4,7 @@ Build a standalone [OpenKumite](https://github.com/openkumite/openkumite) pak fr
 (SLUS-00220)**. The builder runs locally. The pak contains converted assets and Rust game logic compiled to
 WebAssembly. It runs without a PlayStation BIOS or emulator.
 
-**Alpha 0.1.0** includes local matches, an arcade ladder, practice and a motion gallery. The combat rules
+**Alpha 0.2.0** includes local matches, an arcade ladder, practice and a motion gallery. The combat rules
 are approximate. This repository contains no game data. Please keep your disc image and the resulting pak private.
 
 ## Build and play
@@ -46,11 +46,14 @@ change costumes, **Enter** to confirm and **Esc** to go back.
 | Action | Solo keyboard | Pad |
 | --- | --- | --- |
 | Approach or retreat | Left / Right | Left / Right |
-| Circle | Up / Down | Up / Down |
+| Jump | Up, optionally with Left / Right | Up, optionally with Left / Right |
+| Crouch | Down | Down |
+| Sidestep | L / O | R1 / L1 |
 | Quick strike | U | 1 |
 | Kick | I | 2 |
 | Guard | J | 3 |
 | Heavy attack | K | 4 |
+| Jumping strike or kick | U or I while jumping | 1 or 2 while jumping |
 | Sweep | Down + I | Down + 2 |
 | Low guard | Down + J | Down + 3 |
 | Special | Down + K or U + I | Down + 4 or 1 + 2 |
@@ -59,13 +62,22 @@ change costumes, **Enter** to confirm and **Esc** to go back.
 | Restart while paused | J | 3 |
 | Return to title during a match | Esc | Back |
 
+**Combat** lets you duck under quick strikes and jump over sweeps. Use standing guard against jumping
+attacks and low guard against sweeps. Heavy hits and sweeps knock opponents down. A fighter is protected
+while getting back up. You can start an air attack at takeoff or during the jump.
+
 **Arcade** pits your fighter against the other 14 in sequence. Win two rounds per match. Each round
-lasts 30 seconds, with a knockout or a health lead at time up deciding the winner. Draws score no point.
+lasts 30 seconds. Win by knockout, ring-out or a health lead at time up. Draws score no point.
 Press Enter after a match to advance or retry. Clearing the ladder plays the chosen fighter's ending audio
 if included.
 
+**Ring-outs** apply on the 15 regular platforms. An EDGE warning appears below your health bar near the
+boundary. An unblocked hit can send you over the edge even when you have more health. Walking and
+blocking keep you on the platform. The ending backdrop and practice mode disable ring-outs.
+
 **VS CPU** and **VS Player** let you pick both fighters and the arena. On one shared keyboard, P1 uses WASD
-and F, G, V, B. P2 uses the arrows and the semicolon, quote, period and slash keys. Both can use gamepads.
+and F, G, V, B. P2 uses the arrows and the semicolon, quote, period and slash keys. Sidestep with L / O
+for P1 or backslash / comma for P2. Both can use gamepads.
 
 **Practice** has no timer. The opponent stands still and recovers after two seconds without a hit.
 
@@ -79,11 +91,12 @@ The [converter](https://github.com/openkumite/ok_toshinden2_converter) supplies 
 The player uses each model's rigid node hierarchy, costume variants, visibility keys, loop points and sound events.
 The title, portraits and impact sprites use artwork from the selected disc.
 
-The 60 Hz match simulation uses six attacks per fighter. It samples the 30 Hz poses to estimate reach and
-contact timing and follows the horizontal motion of attack clips with a speed limit. Attack assignments, damage,
-guard and combo rules, CPU decisions, camera, stage boundaries, audio choices and UI layout are specific to this
-alpha. The original hit volumes and input tables remain undecoded. Throws are viewable as individual animations
-in the gallery. Paired throws, ring outs, secondary cloth motion, animated stages, original story sequences,
+The 60 Hz match simulation uses six ground attacks and two airborne attacks per fighter. It samples the
+30 Hz poses to estimate reach and contact timing. Jump height follows the animation. The simulation
+limits the speed of ground attacks and straightens diagonal lunges that would miss a stationary target.
+Attack assignments, damage, guard and combo rules, CPU decisions, camera, stage boundaries, audio choices and
+UI layout are specific to this alpha. The original hit volumes and input tables remain undecoded.
+The gallery shows individual throw animations. Paired throws, secondary cloth motion, animated stages, story sequences,
 movie playback, save data and network play are unimplemented. The opening is included for archival use.
 
 ## Development

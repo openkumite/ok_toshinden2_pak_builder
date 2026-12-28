@@ -26,6 +26,7 @@ struct Events {
 }
 struct Motion {
     channels: Vec<(usize, Keys)>,
+    origin: Vec2,
     frames: u32,
     repeat: Option<u32>,
     sounds: Vec<(u32, i32)>,
@@ -167,7 +168,7 @@ impl Model {
                 };
                 channels.push((channel.target().node().index(), keys));
             }
-            animations.push(Motion { frames: c.frames, channels, repeat, sounds: events.sounds });
+            animations.push(Motion { frames: c.frames, channels, origin: Vec2::ZERO, repeat, sounds: events.sounds });
         }
         ensure!(!batches.is_empty() && batches.len() <= 2 && (!actor || batches.len() == 1), "Invalid atlas count");
         let mut model = Self {
@@ -197,7 +198,45 @@ impl Model {
                 model.local = batch;
             }
         }
+        if let Some(idle) = clips.iter().position(|c| c.group == "Stand") {
+            model.center_stance(idle);
+        }
         Ok(model)
+    }
+
+    // The root pivot often sits in front of the feet. Use the midpoint of
+    // the standing sole bounds for the simulation origin. Preserve each
+    // clip's initial offset so a new pose doesn't move the fighter sideways.
+    fn center_stance(&mut self, idle: usize) {
+        let (world, root) = self.transforms(idle, 0, false, Mat4::IDENTITY);
+        let mut lo = Vec2::splat(f32::INFINITY);
+        let mut hi = Vec2::splat(f32::NEG_INFINITY);
+        for (v, &i) in self.local.points.iter().zip(&self.local.owners) {
+            let p = world[i].transform_point3(v.pos.into());
+            let point = Vec2::new(p.z, -p.x);
+            if p.y < 0.13 && point.length_squared() < 1.44 && world[i].x_axis.length_squared() > 0. {
+                lo = lo.min(point);
+                hi = hi.max(point);
+            }
+        }
+        if !lo.is_finite() {
+            return;
+        }
+        let center = root + (lo + hi) * 0.5;
+        for motion in &mut self.clips {
+            let initial = motion
+                .channels
+                .iter()
+                .find_map(|(node, keys)| match keys {
+                    Keys::Move(v) if *node == 0 => v.first().copied(),
+                    _ => None,
+                })
+                .unwrap_or(self.rest[0].t);
+            motion.origin = (Vec2::new(initial.z, -initial.x) - center).clamp_length_max(0.7);
+        }
+    }
+    pub fn origin(&self, clip: usize) -> Vec2 {
+        self.clips[clip].origin
     }
 
     pub fn cues(&self, clip: usize, tick: u32, looping: bool) -> impl Iterator<Item = i32> + '_ {
@@ -231,10 +270,12 @@ impl Model {
     /// of the swing so an outstretched sword at rest isn't an immediate hit.
     pub fn measure(&self, clip: usize) -> (Vec<Vec2>, u16, f32) {
         let n = self.clips[clip].frames * 2;
+        let offset = self.origin(clip);
+        let at = Mat4::from_translation(Vec3::new(-offset.y, 0., offset.x));
         let mut path = Vec::new();
         let mut best = (n as u16 / 3, 0.0f32);
         for tick in 0..n {
-            let (world, root) = self.transforms(clip, tick, false, Mat4::IDENTITY);
+            let (world, root) = self.transforms(clip, tick, false, at);
             path.push(root);
             if tick % 2 == 0 && (n / 6..=n * 2 / 3).contains(&tick) {
                 let mut reach = 0.0f32;
@@ -252,10 +293,22 @@ impl Model {
         (path, best.0, (best.1 + 0.30).clamp(1.15, 2.55))
     }
 
+    /// The same vertical samples drive evasion and the airborne attack overlay.
+    pub fn heights(&self, clip: usize) -> Vec<f32> {
+        let motion = &self.clips[clip];
+        let mut local = self.rest.clone();
+        (0..motion.frames * 2)
+            .map(|tick| {
+                let (index, f) = motion.sample(tick, false);
+                motion.apply(&mut local, index, f);
+                local[0].t.y.max(0.)
+            })
+            .collect()
+    }
+
     /// Pose the parts and report the highest visible point for the fight camera.
-    pub fn pose(&mut self, pos: Vec2, face: Vec2, clip: usize, tick: u32, looping: bool) -> Result<f32> {
-        let placement =
-            Mat4::from_translation(Vec3::new(pos.x, 0., pos.y)) * Mat4::from_rotation_y(face.x.atan2(face.y));
+    pub fn pose(&mut self, pos: Vec3, face: Vec2, clip: usize, tick: u32, looping: bool) -> Result<f32> {
+        let placement = Mat4::from_translation(pos) * Mat4::from_rotation_y(face.x.atan2(face.y));
         let (world, _) = self.transforms(clip, tick, looping, placement);
         let mut top = 0.0f32;
         for ((v, &i), out) in self.local.points.iter().zip(&self.local.owners).zip(&mut self.posed) {

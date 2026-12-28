@@ -201,7 +201,10 @@ impl Toshinden {
             let p = self.picks[side];
             self.view.prepare(side, &self.data.fighters[p.id], p)
         };
-        self.game = Some(Fight::new(mode, [style(0)?, style(1)?]));
+        let mut fight = Fight::new(mode, [style(0)?, style(1)?]);
+        // The optional ending backdrop has no raised square platform.
+        fight.ring_outs &= self.arena < COUNT;
+        self.game = Some(fight);
         self.pause_choice = 0;
         sdk::share_keyboard(mode == Mode::Versus);
         self.go(Page::Battle);
@@ -249,7 +252,7 @@ impl Toshinden {
                 && let Some(bank) = self.data.bank(self.picks[i].id)
             {
                 let (clip, repeat) = game.styles[i].motion(p.action);
-                self.view.cues(i, clip, p.frame.into(), repeat, bank);
+                self.view.cues(i, clip, p.motion_tick(), repeat, bank);
             }
         }
         match event {
