@@ -1,483 +1,193 @@
+//! The parts, and with `OK_TOSHINDEN2_PAK` the disc's program itself.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
-use crate::fight::{Action, EDGE, Phase};
-use crate::moves::{Attack, Move, Style};
-use sdk::Call;
-use std::{fs::File, io::BufReader};
+use crate::{
+    cpu::{Cpu, HOOK, Host, Then},
+    gpu::Gpu,
+    spu::Spu,
+};
+use kumite_pak::Pak;
+use std::{cell::RefCell, fs::File, io::BufReader};
 
-fn key(k: Key) -> Input {
-    Input { keys: vec![(0, k)], ..Default::default() }
+const BASE: u32 = 0x8001_0000;
+
+/// A program of these instructions, which the hook after them ends.
+fn cpu(code: &[u32]) -> Cpu {
+    let mut exe = vec![0; 0x800];
+    for (at, v) in [(0x10, BASE), (0x18, BASE), (0x1c, code.len() as u32 * 4 + 4), (0x30, 0x801f_fff0)] {
+        exe[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    exe[..8].copy_from_slice(b"PS-X EXE");
+    exe.extend(code.iter().chain(&[HOOK]).flat_map(|w| w.to_le_bytes()));
+    Cpu::new(&exe).unwrap()
 }
-fn pads(a: u16, b: u16) -> Input {
-    Input { pads: [a, b, 0, 0], ..Default::default() }
-}
-fn close(mode: Mode) -> Fight {
-    let mock = || {
-        let mut s = Style::default();
-        s.rise_ticks = 28;
-        for jump in &mut s.jumps {
-            jump.contact = 46;
-            jump.heights = (0..55).map(|t| 2. * (1. - ((t as f32 - 27.) / 27.).powi(2))).collect()
-        }
-        for (startup, damage) in
-            [(9, 9), (14, 14), (21, 24), (18, 16), (19, 26), (12, 18), (12, 13), (11, 17), (17, 20)]
-        {
-            s.attacks.push(Move { clip: 0, startup, damage, reach: 1.58, path: vec![glam::Vec2::ZERO; 42] });
-        }
-        s
-    };
-    let mut f = Fight::new(mode, [mock(), mock()], Rules { button_guard: true, ..Rules::default() });
-    f.phase = Phase::Play;
-    f.players[0].pos.x = -0.6;
-    f.players[1].pos.x = 0.6;
-    f
+struct Stop;
+impl Host for Stop {
+    fn call(&mut self, _: &mut Cpu, _: u32) -> Result<Then> {
+        Ok(Then::Wait)
+    }
 }
 
 #[test]
-fn four_attacks_and_directional_defense() {
-    use button::*;
-    for (pad, damage) in [(1, 9), (2, 24), (4, 14), (8, 20), (3, 26), (DOWN | 4, 16)] {
-        for i in 0..2 {
-            for guard in [true, false] {
-                let mut f = close(Mode::Versus);
-                f.rules.button_guard = false;
-                let mut held = [0u16; 2];
-                held[i] = pad;
-                let low = pad & DOWN != 0;
-                if guard {
-                    held[1 - i] = if i == 0 { RIGHT } else { LEFT } | if low { DOWN } else { 0 };
+fn runs_the_processor_and_the_vector_unit() {
+    let mut c = cpu(&[
+        0x2404_fffd, // li a0, -3
+        0x2405_0004, // li a1, 4
+        0x1000_0002, // b +2, and what follows it still runs
+        0x0085_0018, // mult a0, a1
+        0x2404_0000, // (jumped over)
+        0x0000_1012, // mflo v0
+        0x4884_4800, // mtc2 a0, IR1
+        0x4885_5000, // mtc2 a1, IR2
+        0x4aa0_0428, // SQR
+        0x4803_c800, // mfc2 v1, MAC1
+        0x4806_d000, // mfc2 a2, MAC2
+    ]);
+    c.run(&mut Stop).unwrap();
+    assert_eq!([c.r[2] as i32, c.r[3] as i32, c.r[6] as i32], [-12, 9, 16]);
+}
+
+#[test]
+fn draws_lists_as_the_console() {
+    let mut c = cpu(&[]);
+    let mut put = |at: u32, words: &[u32]| words.iter().enumerate().for_each(|(i, w)| c.set_u32(at + 4 * i as u32, *w));
+    // the lower picture, cleared to blue; the screen shows it
+    put(BASE + 0x100, &[240 << 16, 240 << 16 | 512, 240 << 16, 0, 0, 0, 0xff00_0001]);
+    put(BASE + 0x140, &[240 << 16, 240 << 16 | 512]);
+    // a triangle and one too large to be drawn, then, inside (10, 20) to (29, 39), half of white over what is there
+    let next = (BASE + 0x240) & 0xff_ffff;
+    let triangles = [0x2000_00ff, 0, 8, 8 << 16, 0x2000_ff00, (-600i32 & 0x7ff) as u32, 600, 100 << 16];
+    put(BASE + 0x200, &[0x0800_0000 | next]);
+    put(BASE + 0x204, &triangles);
+    put(BASE + 0x240, &[0x06ff_ffff, 0xe300_0000 | 260 << 10 | 10, 0xe400_0000 | 279 << 10 | 29]);
+    put(BASE + 0x24c, &[0xe100_0000, 0x62ff_ffff, 0, 100 << 16 | 100]);
+    let mut g = Gpu::default();
+    g.show(&c, BASE + 0x140);
+    g.target(&c, BASE + 0x100);
+    g.list(&c, BASE + 0x200);
+    let (size, rgba) = g.picture();
+    let count = |rgb: [u8; 3]| rgba.as_chunks::<4>().0.iter().filter(|p| p[..3] == rgb).count();
+    assert_eq!(size, [512, 240]);
+    // rows of 8, 7 ... 1 pixels: the right and the lower side are not the triangle's
+    assert_eq!((rgba[..4].to_vec(), count([255, 0, 0])), (vec![255, 0, 0, 255], 36));
+    assert_eq!((count([0, 255, 0]), count([123, 123, 255])), (0, 400));
+}
+
+#[test]
+fn enlarges_the_picture() {
+    let two = [[1u8; 4], [2; 4]].concat();
+    assert_eq!(enlarge(&two, 1, [2, 1]), [[1u8; 8], [2; 8]].concat());
+    assert_eq!(enlarge(&two, 2, [1, 2]), [two.clone(), two.clone()].concat());
+}
+
+#[test]
+fn plays_a_looped_sample() {
+    let mut c = cpu(&[]);
+    // every sample 0x7000: shift 0, no filter; it starts over at its end
+    let mut block = [0x77; 16];
+    block[..2].copy_from_slice(&[0, 7]);
+    let mut spu = Spu::default();
+    spu.write(0x1000, &block);
+    for (port, v) in
+        [(0, 0x3fff), (2, 0), (4, 0x1000), (6, 0x200), (8, 0x000f), (10, 0), (0x180, 0x3fff), (0x182, 0x3fff)]
+    {
+        c.set_u16(0x1f80_1c00 + port, v);
+    }
+    c.set_u16(0x1f80_1d88, 1);
+    spu.keys(&mut c);
+    let mut out = [[0.; 2]; 2000];
+    spu.mix(&c, &mut out);
+    assert!((out[1999][0] - 0.875).abs() < 0.01 && out[1999][1] == 0., "{:?}", out[1999]);
+}
+
+#[test]
+fn keeps_the_rate_of_the_sound() {
+    let (mut rate, mut next, mut out) = (Rate::default(), 0., vec![]);
+    for wanted in [800, 0, 1, 1599, 800] {
+        let more = |b: &mut [[f32; 2]]| {
+            for f in b {
+                *f = [next; 2];
+                next += 1.;
+            }
+            Ok(())
+        };
+        out.extend(rate.turn(44_100. / 48_000., wanted, more).unwrap());
+    }
+    assert_eq!(out.len(), 3200 * 2);
+    assert!(out[16..].windows(3).all(|w| (w[2] - w[0] - 0.918_75).abs() < 0.01), "even steps");
+}
+
+#[test]
+fn presses_the_consoles_buttons() {
+    assert_eq!(buttons(button::START | button::ATTACKS[2]), pad::START | pad::CROSS);
+    assert_eq!(buttons(button::TARGET), buttons(button::SHOULDERS[0]));
+    assert_eq!(buttons(0xffff).count_ones(), 13);
+}
+
+struct PakDisc(Files, RefCell<Pak<BufReader<File>>>);
+impl Disc for PakDisc {
+    fn find(&self, name: &str) -> Option<(u32, u32)> {
+        self.0.find(name)
+    }
+    fn read(&self, sector: u32, count: u32) -> Vec<u8> {
+        let (f, at) = self.0.list.iter().rev().find(|(_, at)| *at <= sector).unwrap();
+        let data = self.1.borrow_mut().read(&format!("assets/{}", f.file)).unwrap();
+        let from = ((sector - at) * 2048) as usize;
+        data[from.min(data.len())..(from + count as usize * 2048).min(data.len())].to_vec()
+    }
+    fn tracks(&self) -> &[u32] {
+        self.0.tracks()
+    }
+}
+
+/// From the console's start through the menus into fights of two players who press anything, twice the same.
+#[test]
+fn the_original_plays_and_repeats() {
+    let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
+    let run = || {
+        let mut pak = Pak::open(BufReader::new(File::open(&path).unwrap())).unwrap();
+        let data: Catalog = serde_json::from_slice(&pak.read("assets/manifest.json").unwrap()).unwrap();
+        let program = pak.read("assets/disc/SLUS_00.220").unwrap();
+        let disc = PakDisc(Files::new(&data), RefCell::new(pak));
+        let mut c = Console::new(&program, Box::new(disc), 100).unwrap();
+        let (mut modes, mut seed, mut held, mut loud, mut hurt) = (vec![0], 7u32, [0; 2], 0f32, 0);
+        let mut sound = [[0.; 2]; 735];
+        let mut movie = 0;
+        for beat in 0..16_000 {
+            let fights = modes.last().unwrap() & mode::FIGHT != 0;
+            if beat % 8 == 0 {
+                for h in &mut held {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let pick = seed >> 16;
+                    *h = if fights { 1 << (4 + pick % 12) } else { [pad::CROSS, 0, 0, 0][pick as usize % 4] };
                 }
-                let mut events = vec![];
-                for _ in 0..70 {
-                    let event = f.tick(&pads(held[0], held[1]));
-                    if event != Event::None {
-                        events.push(event);
+                // the third line of the title's menu: two players
+                if *modes.last().unwrap() == mode::TITLE {
+                    held = [if beat < 700 { [pad::DOWN, 0][beat / 8 % 2] } else { pad::CROSS }, 0];
+                    if (520..700).contains(&beat) {
+                        held[0] = 0;
                     }
                 }
-                assert_eq!(events, [if guard { Event::Guard } else { Event::Hit }], "input {pad} side {i}");
-                assert_eq!(f.players[1 - i].hp, if guard { 100 } else { 100 - damage });
             }
+            sound.fill([0.; 2]);
+            c.beat(held, &mut sound).unwrap();
+            movie += u32::from(c.movie().is_some());
+            loud = sound.iter().fold(loud, |a, f| a.max(f[0].abs()));
+            let now = c.cpu().u16(mode::AT);
+            if now != *modes.last().unwrap() {
+                modes.push(now);
+            }
+            hurt = hurt.max(c.cpu().u16(0x1f80_025c + 0xa0));
         }
-    }
-    let mut f = close(Mode::Versus);
-    f.rules.button_guard = false;
-    f.tick(&pads(LEFT, RIGHT));
-    assert!(f.players[0].pos.x < -0.6 && f.players[1].pos.x > 0.6);
-}
-
-#[test]
-fn custom_match_rules_survive_rounds_and_restarts() {
-    let rules = Rules { seconds: 0, wins: 3, life: [50, 125], difficulty: 7, button_guard: false };
-    let mut f = Fight::new(Mode::Versus, close(Mode::Versus).styles, rules);
-    for _ in 0..6200 {
-        f.tick(&Input::default());
-    }
-    assert_eq!(f.phase, Phase::Play);
-    assert_eq!(f.players.map(|p| p.hp), rules.life);
-    for win in 1..=3 {
-        f.players[0].hp = 0;
-        assert_eq!(f.tick(&Input::default()), Event::Finish(1));
-        assert_eq!(f.finished(), win == 3);
-        for _ in 0..240 {
-            f.tick(&Input::default());
-        }
-        assert_eq!(f.wins, [0, win]);
-        assert_eq!(f.rules, rules);
-    }
-    let mut f = Fight::new(Mode::Versus, f.styles, Rules { seconds: 99, ..rules });
-    f.tick(&key(Key::Start));
-    f.tick(&key(Key::Button(2)));
-    assert_eq!(f.time, 99 * 60);
-    assert_eq!(f.players.map(|p| p.hp), rules.life);
-}
-
-#[test]
-fn single_contacts_trades_and_guard_heights() {
-    let hit = |a, b| {
-        let mut f = close(Mode::Versus);
-        for _ in 0..70 {
-            f.tick(&pads(a, b));
-        }
-        f.players.map(|p| p.hp)
+        (modes, movie, loud, hurt, c.cpu().bytes(0, 0x20_0000).to_vec())
     };
-    assert_eq!(hit(1, 1), [91, 91]);
-    assert_eq!(hit(8, 4), [100, 100]);
-    assert_eq!(hit(button::DOWN | 2, 4), [100, 84]);
-    assert_eq!(hit(button::DOWN | 2, button::DOWN | 4), [100, 100]);
-    assert_eq!(hit(2, button::DOWN | 4), [100, 86]);
-    assert_eq!(hit(3, 0), [100, 74]);
-    assert_eq!(hit(0, button::LEFT | 8), [82, 100]);
-    assert_eq!(hit(8, button::UP), [100, 100]);
-}
-#[test]
-fn practice_heals_and_pause_stops_time() {
-    let mut f = close(Mode::Practice);
-    for _ in 0..32 {
-        f.tick(&pads(2, 8));
-    }
-    assert_eq!(f.players.map(|p| p.hp), [100, 86]);
-    f.tick(&key(Key::Start));
-    let ticks = f.ticks;
-    for _ in 0..180 {
-        f.tick(&Input::default());
-    }
-    assert_eq!(f.ticks, ticks);
-    f.tick(&key(Key::Start));
-    for _ in 0..180 {
-        f.tick(&Input::default());
-    }
-    assert_eq!(f.players[1].hp, 100);
-    assert_eq!(f.time, 60 * 60);
-}
-
-#[test]
-fn knockback_can_decide_a_round_even_with_a_health_deficit() {
-    use glam::Vec2;
-    for axis in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
-        for attacker in 0..2 {
-            let mut f = close(Mode::Versus);
-            let loser = 1 - attacker;
-            f.players[attacker].pos = axis * (EDGE - 2.);
-            f.players[loser].pos = axis * (EDGE - 0.8);
-            f.players[attacker].hp = 10;
-            let mut input = pads(0, 0);
-            input.pads[attacker] = 8;
-            let mut finishes = vec![];
-            for _ in 0..80 {
-                if let Event::Finish(i) = f.tick(&input) {
-                    finishes.push(i);
-                }
-            }
-            assert_eq!(finishes, [attacker]);
-            assert_eq!(f.players[loser].hp, 76);
-            assert_eq!(f.players[loser].action, Action::Fall);
-            assert!(f.players[loser].lift() < 0.);
-            assert_eq!(f.winner(), Some(attacker));
-            assert_eq!(f.wins[attacker], 1);
-            for _ in 0..200 {
-                f.tick(&Input::default());
-            }
-            assert_eq!(f.round, 2);
-            assert!(!f.ring_out());
-            assert_eq!(f.players.map(|p| p.hp), [100; 2]);
-        }
-    }
-}
-
-#[test]
-fn safe_edges_for_movement_guard_practice_and_flat_stage() {
-    for (mode, ring, attack, defense) in [
-        (Mode::Versus, true, 0, button::RIGHT),
-        (Mode::Versus, true, 8, 4),
-        (Mode::Practice, false, 8, 0),
-        (Mode::Versus, false, 8, 0),
-    ] {
-        let mut f = close(mode);
-        if mode == Mode::Practice {
-            assert!(!f.ring_outs);
-        }
-        f.ring_outs = ring;
-        f.players[0].pos.x = EDGE - 1.4;
-        f.players[1].pos.x = EDGE - 0.2;
-        for _ in 0..80 {
-            f.tick(&pads(attack, defense));
-            assert!(!f.ring_out());
-            assert!(f.players[1].pos.x < EDGE);
-        }
-        assert!(f.players[1].near_edge());
-        assert_eq!(f.phase, Phase::Play);
-        assert_eq!(f.players[1].hp, if ring { 100 } else { 76 });
-    }
-}
-
-#[test]
-fn evasion_jump_arcs_and_single_airborne_contacts() {
-    use button::*;
-    for (pad, other, hp) in [(DOWN, 1, 100), (DOWN, 2, 86), (UP, DOWN | 2, 100), (TAG, 8, 100), (TARGET, 8, 100)] {
-        let mut f = close(Mode::Versus);
-        for _ in 0..80 {
-            f.tick(&pads(pad, other));
-        }
-        assert_eq!(f.players[0].hp, hp, "input {pad} against {other}");
-    }
-    for (pad, damage) in [(1, 13), (2, 17)] {
-        for guard in [0, 4] {
-            let mut f = close(Mode::Versus);
-            let mut contacts = 0;
-            for tick in 0..90 {
-                let event = f.tick(&pads(UP | pad, guard));
-                if matches!(event, Event::Guard | Event::Hit) {
-                    contacts += 1;
-                }
-                if tick == 27 {
-                    assert!(f.players[0].height > 1.9);
-                }
-            }
-            assert_eq!(contacts, 1);
-            assert_eq!(f.players[0].height, 0.);
-            assert_eq!(f.players[0].action, Action::Idle);
-            assert_eq!(f.players[1].hp, if guard == 0 { 100 - damage } else { 100 });
-        }
-    }
-}
-
-#[test]
-fn knockdown_recovery_and_hitstop_are_consistent() {
-    let mut f = close(Mode::Versus);
-    for _ in 0..22 {
-        f.tick(&pads(8, 0));
-    }
-    assert_eq!(f.players[1].action, Action::Hit);
-    let pos = f.players[1].pos;
-    for _ in 0..8 {
-        f.tick(&pads(0, 0));
-    }
-    assert_eq!(pos, f.players[1].pos);
-    let mut seen = vec![];
-    for _ in 0..75 {
-        f.tick(&pads(0, 0));
-        let action = f.players[1].action;
-        if seen.last() != Some(&action) {
-            seen.push(action);
-        }
-    }
-    assert_eq!(seen, [Action::Hit, Action::Down, Action::Rise, Action::Idle]);
-    assert_eq!(f.players[1].health_trail, 76);
-    assert!((f.players[1].pos.x - pos.x - 1.35).abs() < 0.001);
-}
-#[test]
-fn knockout_timeout_and_match_progression() {
-    let mut f = close(Mode::Versus);
-    f.players[1].hp = 1;
-    for _ in 0..16 {
-        f.tick(&pads(1, 0));
-    }
-    assert_eq!(f.wins, [1, 0]);
-    assert_eq!(f.players[1].action, Action::Down);
-    for _ in 0..250 {
-        f.tick(&Input::default());
-    }
-    assert_eq!((f.round, f.phase), (2, Phase::Play));
-    f.time = 1;
-    f.players[1].hp = 99;
-    assert_eq!(f.tick(&Input::default()), Event::Finish(0));
-    assert!(f.finished());
-    for _ in 0..46 {
-        f.tick(&Input::default());
-    }
-    assert_eq!(f.tick(&key(Key::Start)), Event::Continue);
-}
-#[test]
-fn demo_finishes_and_allows_takeover() {
-    let mut f = close(Mode::Demo);
-    f.tick(&key(Key::Start));
-    assert_eq!(f.mode, Mode::Solo);
-    let mut f = close(Mode::Demo);
-    for _ in 0..18000 {
-        if f.tick(&Input::default()) == Event::Leave {
-            break;
-        }
-        assert!(f.players.iter().all(|p| p.pos.abs().max_element() <= EDGE + 0.001));
-    }
-    assert!(f.finished());
-}
-#[test]
-fn menu_wraps_in_both_directions() {
-    assert_eq!(cycle(0, -1, COUNT), COUNT - 1);
-    assert_eq!(cycle(12, 5, COUNT), 2);
-    assert_eq!(cycle(2, -5, COUNT), 12);
-}
-
-#[test]
-fn load_every_fighter_costume_motion_and_arena() -> Result<()> {
-    let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return Ok(()) };
-    let mut pak = kumite_pak::Pak::open(BufReader::new(File::open(path)?))?;
-    sdk::set_handler(move |call| match call {
-        Call::FileSize(name) => postcard::to_allocvec(&pak.size(name)?).ok(),
-        Call::FileRead { path, from, len } => pak.read_part(path, from, len).ok(),
-        Call::Scene(Some(s)) => {
-            assert!(s.eye.iter().chain(&s.target).all(|x| x.is_finite()));
-            assert!(!s.meshes.is_empty());
-            Some(vec![])
-        }
-        Call::MeshMove { vertices, .. } => {
-            assert!(vertices.as_chunks::<4>().0.iter().all(|v| f32::from_le_bytes(*v).is_finite()));
-            Some(vec![])
-        }
-        Call::MusicFile(m) => {
-            assert!(pak.size(m.path).is_some());
-            Some(vec![])
-        }
-        Call::Exit(e) | Call::Log(e) => panic!("{e}"),
-        _ => Some(vec![]),
+    let (one, two) = std::thread::scope(|s| {
+        let other = s.spawn(run);
+        (run(), other.join().unwrap())
     });
-    let mut g = Toshinden::open()?;
-    let size = [960., 640.];
-    g.draw(size)?;
-    for k in [Key::Up, Key::Start, Key::Start, Key::Button(0)] {
-        g.tick(&key(k))?;
-    }
-    assert_eq!(g.page, Page::Gallery);
-    assert_eq!(g.clip + 1, g.data.fighters[0].clips.len());
-    g.draw(size)?;
-    let mut count = 0;
-    for id in 0..COUNT {
-        g.arena = id;
-        g.picks[1] = Pick { id: (id + 1) % COUNT, costume: 0 };
-        g.go(Page::Gallery);
-        g.clip = 0;
-        for costume in 0..4 {
-            g.picks[0] = Pick { id, costume };
-            g.draw(size)?;
-        }
-        for i in 0..g.data.fighters[id].clips.len() {
-            g.clip = i;
-            g.clock = g.data.fighters[id].clips[i].frames;
-            g.draw(size)?;
-            count += 1;
-        }
-        g.start(Mode::Versus)?;
-        for attack in [
-            Attack::Strike,
-            Attack::Kick,
-            Attack::Power,
-            Attack::Sweep,
-            Attack::Special,
-            Attack::Dash,
-            Attack::AirStrike,
-            Attack::AirKick,
-            Attack::HeavyKick,
-        ] {
-            let f = g.game.as_mut().unwrap();
-            let m = f.styles[0].attack(attack);
-            assert!(m.startup > 0 && usize::from(m.startup) < m.path.len());
-            assert!(m.reach.is_finite() && m.path.iter().all(|p| p.is_finite()));
-            f.players[0].action = Action::Attack(attack);
-            f.players[0].frame = m.startup;
-            g.draw(size)?;
-        }
-        for direction in [0, button::LEFT, button::RIGHT] {
-            let mut f = Fight::new(Mode::Practice, g.game.as_ref().unwrap().styles.clone(), Rules::default());
-            let start = f.players[0].pos.x;
-            let mut top = 0.0f32;
-            for _ in 0..100 {
-                f.tick(&pads(button::UP | direction, 0));
-                top = top.max(f.players[0].height);
-            }
-            assert!(top > 1. && f.players[0].height == 0., "Jump {id} {direction}");
-            let travel = f.players[0].pos.x - start;
-            match direction {
-                button::LEFT => assert!(travel < -1.),
-                button::RIGHT => assert!(travel > 1.),
-                _ => assert!(travel.abs() < 0.001),
-            }
-        }
-        let styles = &g.game.as_ref().unwrap().styles;
-        if id == 0 {
-            let mut retreat = Fight::new(Mode::Solo, styles.clone(), Rules { button_guard: true, ..Rules::default() });
-            for _ in 0..1200 {
-                if matches!(retreat.tick(&pads(button::LEFT, 0)), Event::Finish(_)) {
-                    break;
-                }
-            }
-            assert!(retreat.ring_out());
-            assert_eq!(retreat.wins, [0, 1]);
-            assert!(retreat.players[0].hp > 0);
-        }
-        let mut demo = Fight::new(Mode::Demo, styles.clone(), Rules::default());
-        let mut ended = false;
-        for _ in 0..18000 {
-            let event = demo.tick(&Input::default());
-            for player in demo.players {
-                assert!(player.pos.is_finite() && player.height.is_finite());
-                assert!(player.pos.abs().max_element() <= EDGE);
-            }
-            if event == Event::Leave {
-                ended = true;
-                break;
-            }
-        }
-        assert!(ended && demo.finished(), "demo stalled for fighter {id}");
-        for attack in [1, 2, 4, 8, button::DOWN | 4, button::DOWN | 2, button::RIGHT | 2] {
-            let mut f = Fight::new(Mode::Practice, styles.clone(), Rules::default());
-            f.players[0].pos.x = f.players[1].pos.x - 1.02;
-            let mut hits = 0;
-            for tick in 0..220 {
-                if f.tick(&pads(if tick == 0 { attack } else { 0 }, 0)) == Event::Hit {
-                    hits += 1;
-                }
-            }
-            assert_eq!(hits, 1, "fighter {id} ground input {attack}");
-        }
-        for attack in [1, 4] {
-            for press in [0, styles[0].jumps[1].heights.len() / 2] {
-                let mut f = Fight::new(Mode::Practice, styles.clone(), Rules::default());
-                let mut hits = 0;
-                for tick in 0..100 {
-                    let pad = if tick == 0 { button::UP | button::RIGHT } else { 0 };
-                    if f.tick(&pads(pad | if tick == press { attack } else { 0 }, 0)) == Event::Hit {
-                        hits += 1;
-                    }
-                }
-                assert_eq!(hits, 1, "fighter {id} jumping attack {attack} at {press}");
-            }
-        }
-        g.go(Page::Ending);
-        g.music();
-        g.draw(size)?;
-    }
-    assert_eq!(count, 3424);
-    g.arena = COUNT;
-    g.start(Mode::Versus)?;
-    assert!(!g.game.as_ref().unwrap().ring_outs);
-    g.draw(size)?;
-    g.go(Page::Title);
-    g.cursor = 0;
-    for _ in 0..4 {
-        g.tick(&key(Key::Down))?;
-    }
-    g.tick(&key(Key::Start))?;
-    assert_eq!(g.page, Page::Options);
-    g.draw(size)?;
-    for k in [Key::Down, Key::Right, Key::Down, Key::Right, Key::Down, Key::Left, Key::Back] {
-        g.tick(&key(k))?;
-    }
-    assert_eq!(g.page, Page::Title);
-    for k in [Key::Up, Key::Up, Key::Start] {
-        g.tick(&key(k))?;
-    }
-    assert_eq!(g.choice(), Choice::Versus);
-    g.tick(&Input { keys: vec![(0, Key::Left), (1, Key::Down)], ..Default::default() })?;
-    assert_eq!(g.picks.map(|p| p.id), [COUNT, 5]);
-    g.draw(size)?;
-    g.tick(&Input { keys: vec![(1, Key::Button(1)), (0, Key::Button(2))], ..Default::default() })?;
-    assert_eq!(g.page, Page::Battle);
-    assert!(g.picks[0].id < COUNT);
-    assert_eq!(g.picks.map(|p| p.costume), [2, 1]);
-    let f = g.game.as_ref().unwrap();
-    assert_eq!((f.time, f.rules.wins, f.players[0].hp), (99 * 60, 3, 75));
-    assert_eq!(f.mode, Mode::Versus);
-    g.draw(size)?;
-    g.options = Default::default();
-    g.tick(&key(Key::Back))?;
-    for k in [Key::Up, Key::Start, Key::Start] {
-        g.tick(&key(k))?;
-    }
-    assert_eq!(g.choice(), Choice::Gauntlet);
-    let mut seen = std::collections::BTreeSet::new();
-    for _ in 1..COUNT {
-        assert_ne!(g.picks[0].id, g.picks[1].id);
-        assert!(seen.insert(g.picks[1].id));
-        let f = g.game.as_mut().unwrap();
-        f.phase = Phase::Result(90);
-        f.wins = [2, 0];
-        g.tick(&key(Key::Start))?;
-    }
-    assert_eq!(g.page, Page::Ending);
-    g.tick(&key(Key::Start))?;
-    g.tick(&key(Key::Button(3)))?;
-    g.tick(&key(Key::Start))?;
-    g.tick(&key(Key::Down))?;
-    g.tick(&key(Key::Start))?;
-    assert_eq!(g.page, Page::Select(0));
-    Ok(())
+    assert!(one == two, "the same buttons give the same game");
+    let (modes, movie, loud, hurt, _) = one;
+    assert!(modes.contains(&mode::TITLE) && modes.iter().any(|m| m & mode::FIGHT != 0), "{modes:x?}");
+    assert_eq!(movie, 100);
+    assert!(loud > 0.2 && hurt > 0, "{loud} {hurt}");
 }

@@ -29,7 +29,7 @@ fn advertises_one_disc_and_embeds_the_sdk_game() {
     let [disc] = game.inputs else { panic!("one disc") };
     assert_eq!((game.id, disc.id, disc.required, disc.kind), ("toshinden2", "toshinden2", true, InputKind::Image));
     assert_eq!(game.version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(game.data, 1);
+    assert_eq!(game.data, 2);
     assert_eq!(disc.optional.iter().map(|p| p.id).collect::<Vec<_>>(), ["music", "endings", "movies"]);
     let wasm = Toshinden2.logic();
     assert!(wasm.starts_with(b"\0asm"));
@@ -76,33 +76,20 @@ fn verify(path: &Path, music: bool, endings: bool, movies: bool) -> Result<()> {
     assert_eq!(index["pack"], GAME.id);
     let names = pak.names()?;
     let list = |key: &str| index[key].as_array().unwrap();
-    assert_eq!(list("fighters").len(), 15);
-    assert_eq!(list("arenas").len(), 16);
-    assert_eq!(list("select").len(), 15);
-    assert_eq!(list("shadows").len(), 15);
-    assert_eq!(list("images").len(), 75);
-    assert_eq!(list("sounds").len(), 35);
+    assert_eq!(list("disc").len(), 276);
+    assert!(list("disc").iter().any(|f| f["name"] == "SLUS_00.220"));
     assert_eq!(list("music").len(), if music { 17 } else { 0 });
     assert_eq!(list("endings").len(), if endings { 15 } else { 0 });
     assert_eq!(list("movies").len(), usize::from(movies));
-    assert_eq!(list("fighters").iter().map(|f| f["clips"].as_array().unwrap().len()).sum::<usize>(), 3424);
-    assert_eq!(list("sounds").iter().map(|f| f["items"].as_array().unwrap().len()).sum::<usize>(), 619);
-
     // The converter's paths are relative to assets/. Check in both directions
     // so a skipped part cannot leave either an orphan or a dangling entry.
     let mut expected = std::collections::BTreeSet::new();
     for category in ok_toshinden2_converter::pack::LISTS {
         for item in list(category) {
-            for field in ["file", "texture", "sound", "backdrop"] {
+            for field in ["file", "sound"] {
                 if let Some(file) = item[field].as_str() {
                     expected.insert(format!("assets/{file}"));
                 }
-            }
-            for texture in item["textures"].as_array().into_iter().flatten() {
-                expected.insert(format!("assets/{}", texture.as_str().unwrap()));
-            }
-            for sound in item["items"].as_array().into_iter().flatten() {
-                expected.insert(format!("assets/{}", sound["file"].as_str().unwrap()));
             }
         }
     }
@@ -111,10 +98,11 @@ fn verify(path: &Path, music: bool, endings: bool, movies: bool) -> Result<()> {
             continue;
         }
         assert!(expected.remove(name), "Unexpected pak entry {name}");
+        if name.starts_with("assets/disc/") {
+            continue;
+        }
         let magic = match name.rsplit('.').next().unwrap() {
-            "glb" => b"glTF",
-            "png" => b"\x89PNG",
-            "wav" | "avi" => b"RIFF",
+            "avi" => b"RIFF",
             "flac" => b"fLaC",
             _ => panic!("Unexpected file {name}"),
         };
@@ -170,16 +158,15 @@ fn render_with_openkumite() -> Result<()> {
         assert!(bytes.starts_with(b"\x89PNG") && bytes.len() > 10000);
         Ok(bytes)
     };
-    let title = render("12", "0")?;
-    let select = render("50", "256")?;
-    let fight = render("128", "8,0,1")?;
-    let pause = render("201", "8,0,1,256")?;
-    assert!(title != select && select != fight && pause != fight);
-    let practice = "16,0,16,0,256,0,256,0,256,0,0,0";
-    let jump = render("747", &format!("{practice},144"))?;
-    let crouch = render("747", &format!("{practice},32"))?;
-    let kick = render("747", &format!("{practice},4"))?;
-    let sidestep = render("747", &format!("{practice},512"))?;
-    assert!(jump != crouch && crouch != kick && sidestep != jump && sidestep != kick);
+    let logo = render("200", "0")?;
+    let movie = render("400", "0")?;
+    // Cross skips the opening, then goes through the title and the selection
+    let game = "0,0,0,4,0,0,4,0,0,4,0,0,4,0,4,0,0,0,0,0,0";
+    let title = render("300", game)?;
+    let select = render("500", game)?;
+    let fight = render("1230", game)?;
+    let kick = render("1290", &format!("{game},4"))?;
+    let all = [logo, movie, title, select, fight, kick];
+    assert!((1..all.len()).all(|i| !all[..i].contains(&all[i])));
     Ok(())
 }
