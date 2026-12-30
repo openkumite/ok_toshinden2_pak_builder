@@ -725,7 +725,7 @@ dependencies = [
 [[package]]
 name = "ok_toshinden2_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_toshinden2_converter?branch=main#cf8e5b13e57f0f4076809c45fc4d9ae112d48e32"
+source = "git+https://github.com/openkumite/ok_toshinden2_converter?branch=main#e2088b8f3c547e37fb1e1c494d40b9b77b9f4576"
 dependencies = [
  "anyhow",
  "libm",
