@@ -1,0 +1,21 @@
+[package]
+name = "ok_toshinden2_fight"
+description = "Battle Arena Toshinden 2's fighters by rules in Rust, for a match with those of other games"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+glam = { version = "=0.34.3", features = ["libm", "scalar-math"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras"] }
+ok_pak_common = { git = "https://github.com/openkumite/ok_pak_common", branch = "main" }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true
