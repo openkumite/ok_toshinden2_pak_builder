@@ -8,7 +8,7 @@ mod spu;
 
 use anyhow::{Context, Result, ensure};
 use console::{Console, Disc, Tune, pad};
-use kumite_sdk::{self as sdk, Draw, Game, Input, Key, MusicFile, button};
+use kumite_sdk::{self as sdk, Draw, Game, Input, Key, MusicFile, TouchButton, TouchPlace, button};
 use movie::Movie;
 use serde::Deserialize;
 
@@ -25,7 +25,6 @@ struct Raw {
 #[derive(Clone, Deserialize)]
 struct Audio {
     file: String,
-    seconds: f64,
 }
 #[derive(Clone, Deserialize)]
 struct Film {
@@ -43,35 +42,26 @@ struct Catalog {
     movies: Vec<Film>,
 }
 
-/// The first sector of the audio tracks, and of the endings' streams.
-const AUDIO: u32 = 75 * 1200;
-const ENDINGS: [u32; 2] = [75 * 1000, 75 * 1100];
-/// Seconds of silence before a track.
-const GAP: u32 = 2;
-const TRACKS: usize = 17;
+/// The converter's format this plays.
+pub const FORMAT: u32 = 3;
+
+/// The first sectors of the endings' streams: after the files, before the audio tracks.
+const ENDINGS: [u32; 2] = [75 * 300, 75 * 400];
 
 /// The disc as the program sees it: its files in a row, each from a new sector on.
 struct Files {
     list: Vec<(Raw, u32)>,
-    tracks: Vec<u32>,
 }
 impl Files {
     fn new(data: &Catalog) -> Self {
         // each from the end of the one before
-        let row = |mut at: u32, sizes: &mut dyn Iterator<Item = u32>| -> Vec<u32> {
-            let mut starts = vec![at];
-            starts.extend(sizes.map(|n| {
-                at += n;
-                at
-            }));
-            starts
+        let mut next = 200;
+        let place = |f: &Raw| {
+            let at = next;
+            next += f.size.div_ceil(2048);
+            (f.clone(), at)
         };
-        let starts = row(200, &mut data.disc.iter().map(|f| f.size.div_ceil(2048)));
-        let list = data.disc.iter().cloned().zip(starts).collect();
-        // (a pak without the music keeps the tracks' places)
-        let seconds = |i: usize| data.music.get(i).map_or(180, |m| m.seconds.ceil() as u32);
-        let tracks = row(AUDIO, &mut (0..TRACKS).map(|i| 75 * (seconds(i) + GAP)));
-        Self { list, tracks }
+        Self { list: data.disc.iter().map(place).collect() }
     }
 }
 impl Disc for Files {
@@ -89,9 +79,6 @@ impl Disc for Files {
         let from = (sector - at) * 2048;
         let len = f.size.saturating_sub(from).min(count.saturating_mul(2048));
         sdk::file_part(&format!("assets/{}", f.file), from.into(), len).unwrap_or_default()
-    }
-    fn tracks(&self) -> &[u32] {
-        &self.tracks
     }
 }
 
@@ -117,6 +104,19 @@ fn buttons(p: u16) -> u16 {
     .into_iter()
     .filter(|(b, _)| p & b != 0)
     .fold(0, |all, (_, b)| all | b)
+}
+
+/// The on-screen pad: the original's buttons in their places, and its four shoulder buttons, which step aside, around
+/// them.
+fn touch_buttons() -> Vec<TouchButton> {
+    [
+        (TouchPlace::TopLeft, "L1", 1 << 4),
+        (TouchPlace::TopRight, "R1", 1 << 5),
+        (TouchPlace::BottomLeft, "L2", 1 << 6),
+        (TouchPlace::BottomRight, "R2", 1 << 7),
+    ]
+    .map(|(place, label, buttons)| TouchButton { place, label: label.into(), buttons })
+    .into()
 }
 
 /// Plays the sound chip's 44100 frames a second at the engine's rate.
@@ -157,6 +157,8 @@ struct Toshinden {
     console: Console,
     movie: Option<Movie>,
     size: [f32; 2],
+    /// The triangles that show the screen.
+    rows: (Vec<u8>, Vec<u8>),
     stream: sdk::Stream,
     rate: Rate,
     /// What the engine plays, from which beat on, and how loud.
@@ -166,18 +168,21 @@ struct Toshinden {
     held: bool,
     /// Beats left of the press that pauses a fight nobody looks at.
     pause: u8,
+    /// The player wants all fighters from the start.
+    all: bool,
 }
 impl Toshinden {
     fn open() -> Result<Self> {
         let data: Catalog = serde_json::from_slice(&read("manifest.json")?).context("Please rebuild the pak")?;
         ensure!(
-            data.pack == "toshinden2" && data.format == 2 && data.source == "SLUS-00220",
+            data.pack == "toshinden2" && data.format == FORMAT && data.source == "SLUS-00220",
             "Please rebuild the pak from the USA disc"
         );
         let movie = data.movies.first().map(|m| Movie::open(&format!("assets/{}", m.file))).transpose()?;
         let program = read("disc/SLUS_00.220")?;
         // the program mixes the music and the effects itself
         sdk::levels(1., 1., false, (1., 0));
+        sdk::touch_pad(touch_buttons());
         let console = Console::new(&program, Box::new(Files::new(&data)), movie.as_ref().map_or(0, Movie::beats))?;
         Ok(Self {
             data,
@@ -185,16 +190,25 @@ impl Toshinden {
             console,
             movie,
             size: [0.; 2],
+            rows: Default::default(),
             stream: sdk::stream(&[]),
             rate: Rate::default(),
             tune: None,
             gain: 0.,
             held: false,
             pause: 0,
+            all: sdk::preferences().unlock_all,
         })
     }
     fn mode(&self) -> u16 {
         self.console.cpu().u16(mode::AT)
+    }
+    /// Uranus, Master, Vermilion and Sho come up under the select screen's question mark too, as after the title's two
+    /// secret codes.
+    fn unlock(&mut self) {
+        if self.all && self.mode() == mode::TITLE {
+            self.console.unlock();
+        }
     }
     /// The console's reset button, up to the title.
     fn reset(&mut self) -> Result<()> {
@@ -211,6 +225,7 @@ impl Toshinden {
             }
             self.console.beat([0; 2], &mut [])?;
         }
+        self.unlock();
         Ok(())
     }
     fn tick(&mut self, input: &Input) -> Result<()> {
@@ -249,6 +264,7 @@ impl Toshinden {
             }
             self.console.beat(pads, &mut [])?;
         }
+        self.unlock();
         // two on one keyboard
         match self.mode() {
             0x130 | 0x4220 => sdk::share_keyboard(true),
@@ -260,14 +276,14 @@ impl Toshinden {
     }
     /// The engine plays the disc's tracks and streams.
     fn music(&mut self, was: Option<u32>) {
-        let play = |file: &str, gain: f32| {
+        let play = |file: &str, gain: f32, start: f64| {
             let path = format!("assets/{file}");
-            sdk::music_file(Some(MusicFile { path: &path, gain, looped: false, start: 0., loop_at: 0. }));
+            sdk::music_file(Some(MusicFile { path: &path, gain, looped: false, start, loop_at: 0. }));
         };
         match (was, self.console.movie()) {
             (None, Some(_)) => {
                 if let Some(m) = self.data.movies.first() {
-                    play(&m.sound, 1.);
+                    play(&m.sound, 1., 0.);
                 }
             }
             (Some(_), None) => sdk::music_file(None),
@@ -289,7 +305,8 @@ impl Toshinden {
             None => None,
         };
         if let Some(a) = audio {
-            play(&a.file, gain);
+            // (after a pause it goes on where it was)
+            play(&a.file, gain, self.console.tune_seconds());
         }
     }
     fn draw(&mut self, size: [f32; 2]) -> Result<()> {
@@ -301,14 +318,27 @@ impl Toshinden {
             movie.show(beat)?;
             movie::TEXTURE
         } else {
-            if self.console.drawn() || resized {
-                let ([wide, high], rgba) = self.console.gpu().picture();
+            if self.console.changed() || resized {
+                let [wide, high] = self.console.gpu().size();
                 let times = |room: f32, pixels: usize, most: f32| (room * sdk::scale() / pixels as f32).clamp(1., most);
-                let by = [times(w, wide, 2.) as usize, times(h, high, 4.) as usize];
-                let size = [wide * by[0], high * by[1]].map(|v| v as u32);
-                ensure!(sdk::texture(SCREEN, size, true, &enlarge(&rgba, wide, by)), "Cannot show the picture");
+                let across = times(w, wide, 2.) as usize;
+                let sheet = sdk::Call::Sheet {
+                    id: SCREEN,
+                    at: None,
+                    size: [wide * across, high].map(|v| v as u32),
+                    look: sdk::SheetLook { smooth: [true; 2], wrap: sdk::Wrap::Clamp },
+                    rgba: &self.console.gpu().picture(across),
+                };
+                ensure!(sdk::call(&sheet).is_some(), "Cannot show the picture");
+                let at = [(size[0] - w) / 2., (size[1] - h) / 2., w, h];
+                self.rows = rows(at, high, times(h, high, 4.).floor());
             }
-            SCREEN
+            let (vertices, indices) = self.rows.clone();
+            sdk::draw(vec![
+                Draw::Rect { at: [0., 0., size[0], size[1]], round: 0., color: [0, 0, 0, 255] },
+                Draw::Mesh { sheet: SCREEN, vertices, indices },
+            ]);
+            return Ok(());
         };
         sdk::draw(vec![
             Draw::Rect { at: [0., 0., size[0], size[1]], round: 0., color: [0, 0, 0, 255] },
@@ -323,19 +353,30 @@ impl Toshinden {
     }
 }
 
-/// The texture of the console's screen.
-const SCREEN: u32 = movie::TEXTURE + 1;
+/// The sheet of the console's screen.
+const SCREEN: u64 = 1;
 
-/// Every pixel this many times across and down: the window's smoothing then only softens the pixels' edges.
-fn enlarge(rgba: &[u8], wide: usize, [across, down]: [usize; 2]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rgba.len() * across * down);
-    for row in rgba.chunks(wide * 4) {
-        let start = out.len();
-        row.as_chunks::<4>().0.iter().for_each(|p| (0..across).for_each(|_| out.extend(p)));
-        let end = out.len();
-        (1..down).for_each(|_| out.extend_from_within(start..end));
+/// A sheet of this many rows as one that is `times` as high would look: every row is even, only its edge to the next
+/// one is smooth. (So the engine gets a fraction of the pixels.)
+fn rows([x, y, w, h]: [f32; 4], high: usize, times: f32) -> (Vec<u8>, Vec<u8>) {
+    let (mut vertices, mut indices) = (vec![], vec![]);
+    let edge = 0.5 / times;
+    for i in 0..high {
+        let row = i as f32;
+        let from = if i == 0 { 0. } else { row + edge };
+        let to = if i + 1 == high { row + 1. } else { row + 1. - edge };
+        for end in [from, to] {
+            for side in [0., 1.] {
+                let place = [x + side * w, y + end / high as f32 * h, side, (row + 0.5) / high as f32];
+                vertices.extend(place.iter().flat_map(|v| v.to_le_bytes()));
+                vertices.extend([255; 4]);
+            }
+        }
     }
-    out
+    for i in 0..(2 * high as u32).saturating_sub(1) {
+        indices.extend([0, 1, 2, 2, 1, 3].iter().flat_map(|k| (2 * i + k).to_le_bytes()));
+    }
+    (vertices, indices)
 }
 
 struct App(Option<Toshinden>);

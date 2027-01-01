@@ -9,12 +9,20 @@ pub const HOOK: u32 = 0xfc00_0000;
 /// Where a call by the host returns to: a hook in the memory that was the system's.
 const HOME: u32 = 0x8000_0040;
 
-#[derive(Clone)]
+/// An array on the heap, made there.
+pub fn zeros<T: Clone + Default, const N: usize>() -> Box<[T; N]> {
+    match vec![T::default(); N].try_into() {
+        Ok(a) => a,
+        Err(_) => unreachable!("N of them"),
+    }
+}
+
+/// The memories' sizes are known and a few bytes larger than their places: a masked place needs no check.
 pub struct Cpu {
-    ram: Vec<u8>,
-    scratch: Vec<u8>,
+    ram: Box<[u8; 0x20_0004]>,
+    scratch: Box<[u8; 0x404]>,
     /// The ports from 0x1f801000 on: what was written.
-    ports: Vec<u8>,
+    ports: Box<[u8; 0x1004]>,
     pub r: [u32; 32],
     hi: u32,
     lo: u32,
@@ -40,37 +48,41 @@ pub trait Host {
 
 macro_rules! access {
     ($get:ident, $set:ident, $t:ty) => {
-        #[inline]
+        #[inline(always)]
         pub fn $get(&self, a: u32) -> $t {
             const N: usize = size_of::<$t>();
             let a = a & 0x1fff_ffff;
             let mut b = [0; N];
-            let (m, at) = match a >> 12 {
-                ..0x800 => (&self.ram, a as usize & 0x1f_ffff),
-                0x1f800 => (&self.scratch, a as usize & 0x3ff),
-                0x1f801 => (&self.ports, a as usize & 0xfff),
-                // the system's ROM is not there
-                _ => return 0,
-            };
-            b.copy_from_slice(&m[at..at + N]);
+            if a < 0x80_0000 {
+                let at = a as usize & 0x1f_ffff;
+                b.copy_from_slice(&self.ram[at..at + N]);
+            } else if a >> 12 == 0x1f800 {
+                let at = a as usize & 0x3ff;
+                b.copy_from_slice(&self.scratch[at..at + N]);
+            } else if a >> 12 == 0x1f801 {
+                let at = a as usize & 0xfff;
+                b.copy_from_slice(&self.ports[at..at + N]);
+            } // else the system's ROM: it is not there
             <$t>::from_le_bytes(b)
         }
-        #[inline]
+        #[inline(always)]
         pub fn $set(&mut self, a: u32, v: $t) {
             const N: usize = size_of::<$t>();
             let a = a & 0x1fff_ffff;
-            let (m, at) = match a >> 12 {
-                ..0x800 => (&mut self.ram, a as usize & 0x1f_ffff),
-                0x1f800 => (&mut self.scratch, a as usize & 0x3ff),
-                0x1f801 => {
-                    if (0xd88..0xd90).contains(&(a & 0xfff)) {
-                        self.keyed.push((a & 0xffe, v as u16));
-                    }
-                    (&mut self.ports, a as usize & 0xfff)
+            let b = v.to_le_bytes();
+            if a < 0x80_0000 {
+                let at = a as usize & 0x1f_ffff;
+                self.ram[at..at + N].copy_from_slice(&b);
+            } else if a >> 12 == 0x1f800 {
+                let at = a as usize & 0x3ff;
+                self.scratch[at..at + N].copy_from_slice(&b);
+            } else if a >> 12 == 0x1f801 {
+                if (0xd88..0xd90).contains(&(a & 0xfff)) {
+                    self.keyed.push((a & 0xffe, v as u16));
                 }
-                _ => return,
-            };
-            m[at..at + N].copy_from_slice(&v.to_le_bytes());
+                let at = a as usize & 0xfff;
+                self.ports[at..at + N].copy_from_slice(&b);
+            }
         }
     };
 }
@@ -86,9 +98,9 @@ impl Cpu {
         ensure!(exe.starts_with(b"PS-X EXE") && body.len() < 0x20_0000, "no program");
         // a few bytes more: an access never runs over the end
         let mut cpu = Self {
-            ram: vec![0; 0x20_0004],
-            scratch: vec![0; 0x404],
-            ports: vec![0; 0x1004],
+            ram: zeros(),
+            scratch: zeros(),
+            ports: zeros(),
             r: [0; 32],
             hi: 0,
             lo: 0,
@@ -372,8 +384,16 @@ impl Gte {
     /// `t` + `m` * `v`, to MAC and IR.
     fn mul(&mut self, m: [[i64; 3]; 3], v: [i64; 3], t: [i64; 3], sf: u32, lm: bool) -> [i64; 3] {
         let mut full = [0; 3];
+        // (a product is 2^30 at most: with a near `t` nothing below leaves the 44 bits)
+        let near = t.iter().all(|t| t.abs() < 1 << 30);
         for i in 0..3 {
             let mut a = t[i] << 12;
+            if near {
+                full[i] = a + m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2];
+                self.mac[i + 1] = (full[i] >> sf) as i32;
+                self.ir[i + 1] = self.limit(self.mac[i + 1], lm, 24 - i as u32);
+                continue;
+            }
             for k in 0..3 {
                 a += m[i][k] * v[k];
                 if a > 0x7ff_ffff_ffff {

@@ -51,6 +51,8 @@ fn runs_the_processor_and_the_vector_unit() {
 fn draws_lists_as_the_console() {
     let mut c = cpu(&[]);
     let mut put = |at: u32, words: &[u32]| words.iter().enumerate().for_each(|(i, w)| c.set_u32(at + 4 * i as u32, *w));
+    put(BASE + 0x160, &[0, 240 << 16 | 512, 0, 0, 0, 0, 1]);
+    put(BASE + 0x180, &[0x0480_0000, 0x2000_00ff, 0, 8, 8 << 16]);
     // the lower picture, cleared to blue; the screen shows it
     put(BASE + 0x100, &[240 << 16, 240 << 16 | 512, 240 << 16, 0, 0, 0, 0xff00_0001]);
     put(BASE + 0x140, &[240 << 16, 240 << 16 | 512]);
@@ -65,9 +67,13 @@ fn draws_lists_as_the_console() {
     g.show(&c, BASE + 0x140);
     g.target(&c, BASE + 0x100);
     g.list(&c, BASE + 0x200);
-    let (size, rgba) = g.picture();
+    let rgba = g.picture(1);
     let count = |rgb: [u8; 3]| rgba.as_chunks::<4>().0.iter().filter(|p| p[..3] == rgb).count();
-    assert_eq!(size, [512, 240]);
+    assert_eq!(g.size(), [512, 240]);
+    assert!(g.changed() && !g.changed(), "a new picture, once");
+    g.target(&c, BASE + 0x160);
+    g.list(&c, BASE + 0x180);
+    assert!(!g.changed(), "drawn where the screen is not");
     // rows of 8, 7 ... 1 pixels: the right and the lower side are not the triangle's
     assert_eq!((rgba[..4].to_vec(), count([255, 0, 0])), (vec![255, 0, 0, 255], 36));
     assert_eq!((count([0, 255, 0]), count([123, 123, 255])), (0, 400));
@@ -75,9 +81,16 @@ fn draws_lists_as_the_console() {
 
 #[test]
 fn enlarges_the_picture() {
-    let two = [[1u8; 4], [2; 4]].concat();
-    assert_eq!(enlarge(&two, 1, [2, 1]), [[1u8; 8], [2; 8]].concat());
-    assert_eq!(enlarge(&two, 2, [1, 2]), [two.clone(), two.clone()].concat());
+    let mut c = cpu(&[]);
+    for (i, v) in [(0, 1 << 16 | 2), (4, 1 << 16 | 2), (8, 0x7fff_001f)] {
+        c.set_u32(BASE + 0x100 + i, v);
+    }
+    let mut g = Gpu::default();
+    g.load(&c, [2, 1, 2, 1], BASE + 0x108);
+    g.show(&c, BASE + 0x100);
+    let (red, white) = ([255, 0, 0, 255], [255; 4]);
+    assert_eq!(g.picture(1), [red, white].concat());
+    assert_eq!(g.picture(2), [red, red, white, white].concat());
 }
 
 #[test]
@@ -135,9 +148,6 @@ impl Disc for PakDisc {
         let from = ((sector - at) * 2048) as usize;
         data[from.min(data.len())..(from + count as usize * 2048).min(data.len())].to_vec()
     }
-    fn tracks(&self) -> &[u32] {
-        self.0.tracks()
-    }
 }
 
 /// From the console's start through the menus into fights of two players who press anything, twice the same.
@@ -190,4 +200,59 @@ fn the_original_plays_and_repeats() {
     assert!(modes.contains(&mode::TITLE) && modes.iter().any(|m| m & mode::FIGHT != 0), "{modes:x?}");
     assert_eq!(movie, 100);
     assert!(loud > 0.2 && hurt > 0, "{loud} {hurt}");
+}
+
+/// The fighters behind "?" are there from the start if the player wants them, and a fight's music goes on after a pause.
+#[test]
+fn unlocks_and_keeps_the_place_of_the_music() {
+    let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
+    let mut pak = Pak::open(BufReader::new(File::open(path).unwrap())).unwrap();
+    let list = pak.read("assets/manifest.json").unwrap();
+    let data: Catalog = serde_json::from_slice(&list).unwrap();
+    let lengths: serde_json::Value = serde_json::from_slice(&list).unwrap();
+    for (i, track) in lengths["music"].as_array().unwrap().iter().enumerate().take(console::TRACKS.len() - 1) {
+        // (the program's own table of the disc)
+        let sectors = f64::from(console::TRACKS[i + 1] - console::TRACKS[i]);
+        assert!((sectors / 75. - 2. - track["seconds"].as_f64().unwrap()).abs() < 0.05, "track {}", i + 2);
+    }
+    let program = pak.read("assets/disc/SLUS_00.220").unwrap();
+    let mut c = Console::new(&program, Box::new(PakDisc(Files::new(&data), RefCell::new(pak))), 0).unwrap();
+    let beats = |c: &mut Console, held: u16, n: u32| (0..n).for_each(|_| c.beat([held, 0], &mut []).unwrap());
+    let mode = |c: &Console| c.cpu().u16(mode::AT);
+    while mode(&c) != mode::TITLE {
+        beats(&mut c, 0, 1);
+    }
+    assert_eq!(c.cpu().u16(0x1f80_004c), 0);
+    c.unlock();
+    beats(&mut c, 0, 300);
+    assert_eq!(c.cpu().u16(0x1f80_004c), 2, "the title keeps it");
+    let wait = |c: &Console| matches!(c.tune(), Some((Tune::Track(_), _)));
+    for _ in 0..40 {
+        beats(&mut c, pad::CROSS, 4);
+        beats(&mut c, 0, 60);
+        if wait(&c) {
+            break;
+        }
+    }
+    let track = c.tune().expect("the fight's music").0;
+    beats(&mut c, 0, 300);
+    beats(&mut c, pad::START, 4);
+    beats(&mut c, 0, 60);
+    assert!(c.tune().is_none(), "paused");
+    beats(&mut c, pad::START, 4);
+    beats(&mut c, 0, 60);
+    assert_eq!(c.tune().map(|t| t.0), Some(track));
+    assert!(c.tune_seconds() > 5., "from where it was: {}", c.tune_seconds());
+}
+
+#[test]
+fn keeps_the_rows_even() {
+    let (vertices, indices) = rows([10., 20., 400., 300.], 3, 4.);
+    let v: Vec<f32> = vertices.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    // (place and place in the sheet, and the color) two vertices each
+    let ends: Vec<_> = v.chunks(10).map(|v| (v[1], v[3] * 3.)).collect();
+    let want = [(20., 0.5), (107.5, 0.5), (132.5, 1.5), (207.5, 1.5), (232.5, 2.5), (320., 2.5)];
+    assert!(ends.iter().zip(want).all(|(a, b)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.001), "{ends:?}");
+    assert_eq!((v[0], v[5]), (10., 410.));
+    assert_eq!((ends.len(), indices.len()), (6, 5 * 6 * 4));
 }

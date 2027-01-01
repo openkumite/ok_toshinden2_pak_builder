@@ -9,7 +9,7 @@ pub const GAME: Game = Game {
     id: pack::KIND,
     name: TITLE,
     version: env!("CARGO_PKG_VERSION"),
-    data: 2,
+    data: 3,
     stage: Some("ALPHA"),
     inputs: &[Input {
         id: pack::KIND,
