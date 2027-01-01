@@ -12,9 +12,25 @@ pub trait Disc {
     /// The first sector and the size of a file (`TIM/FONT0.TIM`).
     fn find(&self, name: &str) -> Option<(u32, u32)>;
     fn read(&self, sector: u32, count: u32) -> Vec<u8>;
-    /// The first sector of each audio track from the second on, and the end of the last.
-    fn tracks(&self) -> &[u32];
 }
+
+/// Sectors of silence before an audio track.
+const GAP: u32 = 150;
+/// The first sector of each audio track from the second on, and where one after the last would begin: the program has
+/// the USA disc's places in its code.
+pub const TRACKS: [u32; 18] = {
+    let lengths = [
+        14432, 14776, 13543, 14797, 13888, 14553, 13379, 14382, 13959, 14099, 14324, 14140, 19424, 14566, 19888, 13925,
+        14548,
+    ];
+    let mut starts = [47_633 + GAP; 18];
+    let mut i = 0;
+    while i < 17 {
+        starts[i + 1] = starts[i] + lengths[i] + GAP;
+        i += 1;
+    }
+    starts
+};
 
 /// What the drive plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +67,8 @@ mod at {
     pub const SEED: u32 = 0x8000_9010;
     /// Where the next sound data goes, in 8 bytes.
     pub const SOUND_TO: u32 = 0x801c_7f54;
+    /// How many of the title's codes for hidden fighters were entered.
+    pub const CODES: u32 = 0x1f80_004c;
     pub const TERMINATOR: u32 = 0x1c_5ec8;
     /// The GPU's kind and, 4 bytes on, the size of its memory: `ResetGraph` finds them out.
     pub const GRAPH: u32 = 0x801c_5e0c;
@@ -110,8 +128,6 @@ struct Parts {
 struct Machine {
     disc: Box<dyn Disc>,
     gpu: Gpu,
-    /// The screen may have changed since the last picture.
-    drawn: bool,
     spu: Spu,
     beat: u32,
     /// The beat `VSync` returned at last.
@@ -156,8 +172,10 @@ impl Machine {
                 if param != 0 && cpu.u32(param) != 0 {
                     self.sector = Self::at(cpu, param);
                 }
-                let after = self.disc.tracks().iter().take_while(|&&t| t <= self.sector + 2).count();
-                self.tune = (after > 0).then_some((Tune::Track(after + 1), self.beat));
+                let after = TRACKS.iter().take_while(|&&t| t <= self.sector + GAP).count().min(17);
+                // 75 sectors a second
+                let played = after.checked_sub(1).map(|i| self.sector.saturating_sub(TRACKS[i]) * 60 / 75);
+                self.tune = played.map(|p| (Tune::Track(after + 1), self.beat.wrapping_sub(p)));
             }
             // a stream's sound: the ones with data are read by `CdRead`
             6 | 0x1b => {
@@ -166,15 +184,24 @@ impl Machine {
                 }
                 self.tune = Some((Tune::Stream { sector: self.sector, channel: self.channel }, self.beat));
             }
-            8 | 9 => self.tune = None,
+            // a pause: the drive stays where it is, and 3 without a place goes on from there
+            9 => {
+                if let Some((Tune::Track(n), since)) = self.tune
+                    && let Some(from) = TRACKS.get(n - 2)
+                {
+                    self.sector = from + self.beat.wrapping_sub(since) * 75 / 60;
+                }
+                self.tune = None;
+            }
+            8 => self.tune = None,
             0xd if param != 0 => self.channel = cpu.u8(param + 1),
-            0x13 => (reply[1], reply[2]) = (1, coded(self.disc.tracks().len() as u32)),
+            0x13 => (reply[1], reply[2]) = (1, coded(TRACKS.len() as u32)),
             0x14 if param != 0 => {
-                let (tracks, n) = (self.disc.tracks(), decimal(cpu.u8(param)) as usize);
+                let n = decimal(cpu.u8(param)) as usize;
                 let sector = match n {
-                    0 => tracks.last(),
+                    0 => TRACKS.last(),
                     1 => Some(&0),
-                    n => tracks.get(n - 2),
+                    n => TRACKS.get(n - 2),
                 };
                 let [m, s, _] = place(sector.copied().unwrap_or(0));
                 (reply[1], reply[2]) = (m, s);
@@ -188,10 +215,8 @@ impl Machine {
     /// The track that plays is over.
     fn over(&self) -> bool {
         let Some((Tune::Track(n), since)) = self.tune else { return false };
-        let t = self.disc.tracks();
-        let (Some(from), Some(to)) = (t.get(n - 2), t.get(n - 1)) else { return false };
-        // 75 sectors a second, two seconds of silence before the next one
-        (self.beat - since) * 75 / 60 > (to - from).saturating_sub(150)
+        let (Some(from), Some(to)) = (TRACKS.get(n - 2), TRACKS.get(n - 1)) else { return false };
+        self.beat.wrapping_sub(since) * 75 / 60 > to - from - GAP
     }
     fn system(&mut self, cpu: &mut Cpu, table: u32) -> u32 {
         let [a, b, c] = [cpu.r[4], cpu.r[5], cpu.r[6]];
@@ -279,7 +304,6 @@ impl Host for Machine {
             // DrawOTag
             0x8018_c5e8 => {
                 self.gpu.list(cpu, a);
-                self.drawn = true; // (loading screens draw on what is shown)
                 0
             }
             // SetDispMask, PutDispEnv
@@ -289,7 +313,6 @@ impl Host for Machine {
             }
             0x8018_c758 => {
                 self.gpu.show(cpu, a);
-                self.drawn = true;
                 a
             }
             // PutDrawEnv
@@ -391,7 +414,6 @@ impl Console {
         let machine = Machine {
             disc,
             gpu: Gpu::default(),
-            drawn: false,
             spu: Spu::default(),
             beat: 0,
             synced: 0,
@@ -447,13 +469,21 @@ impl Console {
     pub fn tune(&self) -> Option<(Tune, u32)> {
         self.machine.tune
     }
+    /// How far the drive is in what it plays.
+    pub fn tune_seconds(&self) -> f64 {
+        self.machine.tune.map_or(0., |(_, since)| f64::from(self.machine.beat.wrapping_sub(since)) / 60.)
+    }
+    /// As if both codes for hidden fighters had been entered.
+    pub fn unlock(&mut self) {
+        self.cpu.set_u16(at::CODES, 2);
+    }
     /// How loud the drive's sound is, 0 to 1.
     pub fn tune_volume(&self) -> f32 {
         // its own volume in the mix, and the mix's
         (f32::from(self.cpu.i16(0x1f80_1db0) as i16) / 32768. * spu::volume(&self.cpu, 0x180)).clamp(0., 1.)
     }
-    /// The program drew a picture since the last question.
-    pub fn drawn(&mut self) -> bool {
-        std::mem::take(&mut self.machine.drawn)
+    /// The screen may have changed since the last question.
+    pub fn changed(&mut self) -> bool {
+        self.machine.gpu.changed()
     }
 }

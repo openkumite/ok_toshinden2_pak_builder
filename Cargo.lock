@@ -531,7 +531,7 @@ dependencies = [
 [[package]]
 name = "kumite_pak"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#35a9d9c64299c5f57b7331555f24735b9076575c"
+source = "git+https://github.com/openkumite/openkumite?branch=main#1b725d1f1a88232817683220416680e7b49bd1fd"
 dependencies = [
  "anyhow",
  "serde",
@@ -542,7 +542,7 @@ dependencies = [
 [[package]]
 name = "kumite_sdk"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#35a9d9c64299c5f57b7331555f24735b9076575c"
+source = "git+https://github.com/openkumite/openkumite?branch=main#1b725d1f1a88232817683220416680e7b49bd1fd"
 dependencies = [
  "bytemuck",
  "glam",
@@ -554,7 +554,7 @@ dependencies = [
 [[package]]
 name = "kumite_view"
 version = "0.13.0"
-source = "git+https://github.com/openkumite/openkumite?branch=main#35a9d9c64299c5f57b7331555f24735b9076575c"
+source = "git+https://github.com/openkumite/openkumite?branch=main#1b725d1f1a88232817683220416680e7b49bd1fd"
 dependencies = [
  "bytemuck",
  "glam",
@@ -711,7 +711,7 @@ dependencies = [
 [[package]]
 name = "ok_pak_common"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_pak_common?branch=main#7747d7af9f5cb9200c37a43ec67f898bf9368ff3"
+source = "git+https://github.com/openkumite/ok_pak_common?branch=main#96820fac106da6b2360ea03f304c49348dcc265d"
 dependencies = [
  "anyhow",
  "glam",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "ok_toshinden2_fight"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "glam",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "ok_toshinden2_pak_builder"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -756,6 +756,7 @@ dependencies = [
  "ok_toshinden2_converter",
  "serde_json",
  "tempfile",
+ "toshinden2_pak",
 ]
 
 [[package]]
@@ -1043,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "toshinden2_pak"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "image",

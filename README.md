@@ -54,6 +54,9 @@ The buttons are the original's, and **Options** in the game's menu changes what 
 - In **VS HUMAN** two players share the keyboard: P1 uses WASD with F, G, V, B and P2 uses the arrows with semicolon,
   quote, period, slash. In a one-player game a second pad can join at any time with Start.
 - A fight pauses when the window loses the focus.
+- On a touch screen the four shoulder buttons (the steps aside) are around the attack buttons.
+- With the launcher's **Unlock all characters** the fighters behind "?" (Uranus, Master, Vermilion, Sho) can be chosen
+  from the start; without it the title's codes or winning the game show them, as on the console.
 
 ## How it works
 
@@ -77,7 +80,7 @@ nothing is saved, as on the console.
 
 - `src/` implements the shared `PakBuilder`, CLI and installable module. The engine reads `manifest.json` and
   `logic.wasm` at the root. The converter index is `assets/manifest.json`, with paths relative to `assets/`.
-- Run `sh build_logic.sh` to rebuild only the logic. The current pak data version is 2.
+- Run `sh build_logic.sh` to rebuild only the logic. The current pak data version is 3.
 - With a sibling checkout of [ok_pak_common](https://github.com/openkumite/ok_pak_common), run
   `CARGO_ARGS=--locked sh ../ok_pak_common/build_module.sh . out` to create `out/toshinden2.builder`.
   The [CI workflow](.github/workflows/ci.yml) also uploads the module as the `builder` artifact.
