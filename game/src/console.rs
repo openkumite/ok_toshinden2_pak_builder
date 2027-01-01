@@ -3,6 +3,7 @@
 use crate::{
     cpu::{Cpu, HOOK, Host, Then},
     gpu::Gpu,
+    page,
     spu::{self, Spu},
 };
 use anyhow::{Context, Result};
@@ -60,6 +61,8 @@ pub mod pad {
 
 mod at {
     pub const INTERRUPTS: u32 = 0x8015_6a78;
+    /// Plays an effect: its number, its voice.
+    pub const EFFECT: u32 = 0x8018_9a64;
     pub const PADS: u32 = 0x8015_5f58;
     pub const PAD_DATA: [u32; 2] = [0x801e_2934, 0x801e_2956];
     pub const GLOBALS: u32 = 0x1f80_0000;
@@ -373,7 +376,7 @@ impl Host for Machine {
                 if self.movie.is_some() {
                     return Ok(Then::Wait);
                 }
-                cpu.interrupt(self, at::PADS, at::GLOBALS)?;
+                cpu.interrupt(self, at::PADS, [at::GLOBALS, b])?;
                 0
             }
             0x8017_fef0 => {
@@ -408,6 +411,7 @@ impl Console {
     pub fn new(program: &[u8], disc: Box<dyn Disc>, movie: u32) -> Result<Self> {
         let mut cpu = Cpu::new(program)?;
         HOOKS.iter().for_each(|&h| cpu.set_u32(h, HOOK));
+        page::install(&mut cpu);
         cpu.set_u32(at::SEED, 1);
         cpu.set_u32(at::GRAPH, 0x103);
         cpu.set_u32(at::GRAPH + 4, 512 << 16 | 1024);
@@ -447,9 +451,10 @@ impl Console {
             cpu.set_u32(at, u32::from_le_bytes([0, 0x41, lo, hi]));
         }
         m.pads = pads;
+        page::color(cpu);
         m.beat += 1;
         if m.beat > 1 {
-            cpu.interrupt(m, at::INTERRUPTS, 0).context("the sound driver")?;
+            cpu.interrupt(m, at::INTERRUPTS, [0; 2]).context("the sound driver")?;
         }
         cpu.run(m)?;
         m.spu.keys(cpu);
@@ -476,6 +481,26 @@ impl Console {
     /// As if both codes for hidden fighters had been entered.
     pub fn unlock(&mut self) {
         self.cpu.set_u16(at::CODES, 2);
+    }
+    /// The title's chosen line, our own among them.
+    pub fn line(&self) -> u8 {
+        self.cpu.u8(page::CURSOR)
+    }
+    pub fn choose_line(&mut self, line: u8) {
+        self.cpu.set_u8(page::CURSOR, line);
+    }
+    /// A page of ours in place of the options, or the options again.
+    pub fn show(&mut self, page: Option<(&[page::Line], &[page::Box])>) {
+        page::show(&mut self.cpu, page);
+    }
+    /// A sound of the menus.
+    pub fn effect(&mut self, number: u32) -> Result<()> {
+        self.cpu.interrupt(&mut self.machine, at::EFFECT, [number, 3])
+    }
+    /// Of what goes on: the same on two computers as long as their games are.
+    pub fn hash(&self) -> u32 {
+        let numbers = (at::GLOBALS..at::GLOBALS + 0x400).step_by(4).chain([at::SEED]);
+        numbers.fold(self.machine.beat, |h, a| (h ^ self.cpu.u32(a)).wrapping_mul(16_777_619))
     }
     /// How loud the drive's sound is, 0 to 1.
     pub fn tune_volume(&self) -> f32 {

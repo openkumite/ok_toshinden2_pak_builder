@@ -7,7 +7,12 @@ use crate::{
     spu::Spu,
 };
 use kumite_pak::Pak;
-use std::{cell::RefCell, fs::File, io::BufReader};
+use std::{
+    cell::RefCell,
+    fs::File,
+    io::BufReader,
+    sync::{Arc, Mutex},
+};
 
 const BASE: u32 = 0x8001_0000;
 
@@ -255,4 +260,148 @@ fn keeps_the_rows_even() {
     assert!(ends.iter().zip(want).all(|(a, b)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.001), "{ends:?}");
     assert_eq!((v[0], v[5]), (10., 410.));
     assert_eq!((ends.len(), indices.len()), (6, 5 * 6 * 4));
+}
+
+#[test]
+fn a_room_carries_every_button() {
+    for shoulder in [0, pad::L1, pad::R1, pad::L2, pad::R2] {
+        for across in [0, pad::LEFT, pad::RIGHT] {
+            for down in [0, pad::UP, pad::DOWN] {
+                for attacks in 0..32u16 {
+                    let held = shoulder | across | down | attacks >> 1 << 12 | attacks % 2 * pad::START;
+                    let sent = party::pack(held);
+                    assert!(sent < 1 << 11, "{held:x}: {sent:x}");
+                    assert_eq!(party::unpack(sent), held);
+                }
+            }
+        }
+    }
+    (0..=u16::MAX).for_each(|sent| assert_eq!(party::unpack(sent) & 7, 0));
+}
+
+/// What two players' engines share: who is in, and each tick's pads and states.
+#[derive(Default)]
+struct Meeting {
+    setup: Option<String>,
+    guest: bool,
+    ticks: Vec<[Option<(u16, u32)>; 2]>,
+    left: bool,
+}
+
+/// An engine with this pak for one of two players.
+fn engine(path: std::ffi::OsString, seat: usize, meeting: Arc<Mutex<Meeting>>) {
+    use sdk::{Call, Room};
+    let mut pak = Pak::open(BufReader::new(File::open(path).unwrap())).unwrap();
+    let mut files = std::collections::HashMap::<String, Vec<u8>>::new();
+    let mut tick = 0;
+    sdk::set_handler(move |call| {
+        let reply = |v: &Room| postcard::to_allocvec(v).ok();
+        let mut file = |path: &str| files.entry(path.into()).or_insert_with(|| pak.read(path).unwrap()).clone();
+        let mut m = meeting.lock().unwrap();
+        match call {
+            Call::FileSize(path) => postcard::to_allocvec(&(file(path).len() as u64)).ok(),
+            Call::FileRead { path, from, len } => {
+                let all = file(path);
+                let at = |n: u64| (n as usize).min(all.len());
+                Some(all[at(from)..at(from + u64::from(len))].to_vec())
+            }
+            Call::Random => postcard::to_allocvec(&(seat as u64 + 77)).ok(),
+            Call::SaveRead(_) => None,
+            Call::RoomOpen { host, setup, .. } => {
+                if host {
+                    m.setup = Some(setup.into());
+                } else {
+                    m.guest = true;
+                }
+                Some(vec![])
+            }
+            Call::RoomState if m.left => reply(&Room::Failed("The other player left".into())),
+            Call::RoomState => reply(&match &m.setup {
+                Some(s) if m.guest => Room::Playing { seat: seat as u8, setup: s.clone() },
+                _ => Room::Waiting { connected: 1 },
+            }),
+            Call::RoomAdvance { pad, hash } => {
+                if m.ticks.len() <= tick {
+                    m.ticks.resize(tick + 1, [None; 2]);
+                }
+                m.ticks[tick][seat] = Some((pad, hash));
+                let [one, two] = m.ticks[tick];
+                let all = one.zip(two).map(|(one, two)| [one.0, two.0, 0, 0]);
+                tick += usize::from(all.is_some());
+                postcard::to_allocvec(&all).ok()
+            }
+            Call::RoomLeave => {
+                m.left = true;
+                Some(vec![])
+            }
+            _ => Some(vec![]),
+        }
+    });
+}
+
+/// Two players meet by the title's own line, fight, and one leaves: all the time both programs are the same.
+#[test]
+fn two_players_meet_in_a_room() {
+    let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
+    const TICKS: usize = 2400;
+    let meeting = Arc::new(Mutex::new(Meeting::default()));
+    let play = |seat: usize| {
+        engine(path.clone(), seat, meeting.clone());
+        let mut g = Toshinden::open().unwrap();
+        let tick = |g: &mut Toshinden, held: u16| {
+            g.tick(&Input { pads: [held, 0, 0, 0], ..Default::default() }).unwrap();
+        };
+        let press = |g: &mut Toshinden, held: u16| [held, held, held, held, 0, 0].into_iter().for_each(|h| tick(g, h));
+        let [_, _, cross, _] = button::ATTACKS;
+        press(&mut g, button::START);
+        (0..300).for_each(|_| tick(&mut g, 0));
+        press(&mut g, button::UP);
+        (0..20).for_each(|_| tick(&mut g, 0));
+        assert_eq!((g.mode(), g.console.line()), (mode::TITLE, page::LINE), "from the first line up to ours");
+        press(&mut g, cross);
+        assert_eq!(g.mode(), mode::OPTIONS);
+        if seat == 1 {
+            press(&mut g, cross);
+        }
+        (0..4 - seat).for_each(|_| press(&mut g, button::DOWN));
+        press(&mut g, cross);
+        let (mut modes, mut seed, mut held) = (vec![], seat as u32 + 5, 0);
+        while meeting.lock().unwrap().ticks.len() < TICKS {
+            if g.party.as_ref().is_some_and(|p| p.stalled > 0) {
+                std::thread::yield_now();
+            } else {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if seed >> 29 == 0 {
+                    held = 1 << (seed >> 16 & 15) & !(button::START | button::TAG | button::TARGET);
+                }
+            }
+            tick(&mut g, held);
+            if modes.last() != Some(&g.mode()) {
+                modes.push(g.mode());
+            }
+        }
+        if seat == 0 {
+            for _ in 0..2 {
+                g.tick(&Input { keys: vec![(0, Key::Back)], ..Default::default() }).unwrap();
+            }
+        } else {
+            while !meeting.lock().unwrap().left {
+                tick(&mut g, 0);
+            }
+            tick(&mut g, 0);
+        }
+        assert!(g.party.as_ref().is_some_and(|p| p.phase == Phase::Setup), "the page again");
+        assert_eq!(g.mode(), mode::OPTIONS);
+        modes
+    };
+    let modes = std::thread::scope(|s| {
+        let other = s.spawn(|| play(1));
+        [play(0), other.join().unwrap()]
+    });
+    assert!(modes[0].contains(&mode::VERSUS) && modes[0].contains(&0x4220), "{modes:x?}");
+    let m = meeting.lock().unwrap();
+    let both: Vec<_> = m.ticks.iter().filter_map(|[a, b]| a.zip(*b)).collect();
+    assert!(both.len() >= TICKS - 1);
+    assert!(both.iter().any(|(a, b)| a.0 != b.0));
+    assert_eq!(both.iter().position(|(a, b)| a.1 != b.1), None, "the same on both");
 }

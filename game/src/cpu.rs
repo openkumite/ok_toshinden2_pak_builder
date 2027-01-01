@@ -139,10 +139,10 @@ impl Cpu {
     }
 
     /// An interrupt: calls a function between two instructions of the program.
-    pub fn interrupt(&mut self, host: &mut impl Host, pc: u32, arg: u32) -> Result<()> {
+    pub fn interrupt(&mut self, host: &mut impl Host, pc: u32, args: [u32; 2]) -> Result<()> {
         let (r, hi, lo, at, next) = (self.r, self.hi, self.lo, self.pc, self.next);
         self.r[31] = HOME;
-        self.r[4] = arg;
+        self.r[4..6].copy_from_slice(&args);
         self.r[29] = self.r[29].wrapping_sub(0x100);
         (self.pc, self.next) = (pc, pc.wrapping_add(4));
         self.run(host)?;
