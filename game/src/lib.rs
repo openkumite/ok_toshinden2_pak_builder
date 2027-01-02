@@ -16,7 +16,7 @@ mod spu;
 
 use anyhow::{Context, Result, ensure};
 use brawl::Brawl;
-use console::{Console, Disc, Tune, pad};
+use console::{Console, Disc, Options, Tune, pad};
 use endings::{Endings, Pick};
 use kumite_sdk::{self as sdk, Draw, Game, Input, Key, MusicFile, TouchButton, TouchPlace, button};
 use movie::Movie;
@@ -168,11 +168,16 @@ mod mode {
     pub const STEP: u32 = 0x1f80_0010;
     pub const MENU: u16 = 2;
     pub const PAUSED: u32 = 0x1f80_0014;
+    /// The title: as the game starts, as a demonstration ends, and after the options.
     pub const TITLE: u16 = 0x50;
+    pub const TITLES: [u16; 3] = [TITLE, 0x58, 0x5c];
     pub const OPTIONS: u16 = 0x48;
     pub const VERSUS: u16 = 0x130;
     pub const FIGHT: u16 = 0x4000;
 }
+
+/// The saved options.
+const SAVE: &str = "options";
 
 struct Toshinden {
     data: Catalog,
@@ -193,6 +198,8 @@ struct Toshinden {
     pause: u8,
     /// The player wants all fighters from the start.
     all: bool,
+    /// What the player set on the options page: a restart of the program loses it.
+    options: Option<Options>,
     /// Matches with others, once the title's line for them was chosen.
     party: Option<Party>,
     /// A match that is not the program's.
@@ -227,6 +234,7 @@ impl Toshinden {
             held: false,
             pause: 0,
             all: sdk::preferences().unlock_all,
+            options: sdk::saved(SAVE).and_then(|s| serde_json::from_slice(&s).ok()),
             party: None,
             brawl: None,
             endings: None,
@@ -235,14 +243,34 @@ impl Toshinden {
     fn mode(&self) -> u16 {
         self.console.cpu().u16(mode::AT)
     }
-    /// Uranus, Master, Vermilion and Sho come up under the select screen's question mark too, as after the title's two
-    /// secret codes.
-    fn unlock(&mut self) {
+    fn at_title(&self) -> bool {
+        mode::TITLES.contains(&self.mode())
+    }
+    /// At the title the player's options are set again. Uranus, Master, Vermilion and Sho come up under the select
+    /// screen's question mark too, as after the title's two secret codes.
+    fn prepare(&mut self) -> Result<()> {
+        // (in a room every computer has the disc's own options)
+        let room = self.party.as_ref().is_some_and(|p| p.online() && p.phase == Phase::Match);
+        if self.mode() == mode::OPTIONS && self.party.is_none() && self.endings.is_none() {
+            let now = self.console.options();
+            if self.options.replace(now) != Some(now)
+                && let Ok(data) = serde_json::to_vec(&now)
+            {
+                sdk::save(SAVE, &data);
+            }
+        }
+        if self.at_title()
+            && !room
+            && let Some(options) = &self.options
+        {
+            self.console.set_options(options)?;
+        }
         // (in a room it is the host's to say)
         let all = self.party.as_ref().filter(|p| p.phase == Phase::Match).map_or(self.all, |p| p.setup.all);
-        if all && self.mode() == mode::TITLE {
+        if all && self.at_title() {
             self.console.unlock();
         }
+        Ok(())
     }
     /// The console's reset button, up to the title.
     fn reset(&mut self) -> Result<()> {
@@ -254,7 +282,7 @@ impl Toshinden {
         self.reset()?;
         // (the program begins at the first line once its title has come up)
         for _ in 0..900 {
-            if self.mode() == mode::TITLE && self.console.cpu().u16(mode::STEP) == mode::MENU {
+            if self.at_title() && self.console.cpu().u16(mode::STEP) == mode::MENU {
                 break;
             }
             self.console.beat([0; 2], &mut [])?;
@@ -268,7 +296,7 @@ impl Toshinden {
             if self.mode() == to {
                 break;
             }
-            if self.mode() == mode::TITLE {
+            if self.at_title() {
                 self.console.choose_line(line);
             }
             self.console.beat([if beat % 16 < 4 { pad::CROSS } else { 0 }, 0], &mut [])?;
@@ -333,7 +361,8 @@ impl Toshinden {
     }
     /// What the others' page does with a tick; the program itself gets no buttons meanwhile.
     fn party(&mut self, input: &Input) -> Result<()> {
-        let held = buttons(input.pads[0]);
+        // (either pad, as in the program's menus)
+        let held = buttons(input.pads[0] | input.pads[1]);
         let Some(party) = &mut self.party else { return Ok(()) };
         let before = party.page();
         match party.tick(held, input) {
@@ -356,13 +385,12 @@ impl Toshinden {
         self.console.skip_movie();
         self.held = true;
         for _ in 0..1200 {
-            if self.mode() == mode::TITLE {
+            if self.at_title() {
                 break;
             }
             self.console.beat([0; 2], &mut [])?;
         }
-        self.unlock();
-        Ok(())
+        self.prepare()
     }
     fn tick(&mut self, input: &Input) -> Result<()> {
         let back = input.keys.iter().any(|(_, k)| *k == Key::Back);
@@ -370,7 +398,7 @@ impl Toshinden {
             return self.fray(input, back);
         }
         if self.endings.is_some() {
-            return self.endings(buttons(input.pads[0]), back);
+            return self.endings(buttons(input.pads[0] | input.pads[1]), back);
         }
         let online = self.party.as_ref().is_some_and(|p| p.phase == Phase::Match);
         if self.party.is_some() && !online {
@@ -381,7 +409,7 @@ impl Toshinden {
             return self.together(buttons(input.pads[0]), back);
         }
         if back {
-            if matches!(self.mode() & !8, 0 | mode::TITLE) {
+            if self.at_title() || self.mode() & !8 == 0 {
                 sdk::exit("");
                 return Ok(());
             }
@@ -403,9 +431,9 @@ impl Toshinden {
         if self.held {
             pads = [0; 2];
         }
-        if self.mode() == mode::TITLE
+        if self.at_title()
             && matches!(self.console.line(), page::PARTY | page::ENDINGS)
-            && pads[0] & (pad::CROSS | pad::START) != 0
+            && (pads[0] | pads[1]) & (pad::CROSS | pad::START) != 0
         {
             self.console.effect(CHOICE)?;
             if self.console.line() == page::ENDINGS {
@@ -417,7 +445,7 @@ impl Toshinden {
         // two on one keyboard
         match self.mode() {
             0x130 | 0x4220 => sdk::share_keyboard(true),
-            mode::TITLE | 0x110 | 0x120 | 0x4200 | 0x4210 => sdk::share_keyboard(false),
+            mode::TITLE | 0x58 | 0x5c | 0x110 | 0x120 | 0x4200 | 0x4210 => sdk::share_keyboard(false),
             _ => {}
         }
         Ok(())
@@ -497,7 +525,7 @@ impl Toshinden {
             }
             self.console.beat(pads, &mut [])?;
         }
-        self.unlock();
+        self.prepare()?;
         self.music(was);
         Ok(())
     }

@@ -297,6 +297,11 @@ impl Party {
         let all = self.setup.fighters;
         (if self.way == Way::Here && self.setup.rule != Rule::Duel { 1 } else { 2 }, all)
     }
+    /// As in a room's match of two.
+    #[cfg(test)]
+    pub fn meet(&mut self) {
+        (self.way, self.phase, self.setup.rule, self.setup.humans) = (Way::Host, Phase::Match, Rule::Duel, 2);
+    }
     pub fn online(&self) -> bool {
         self.way != Way::Here
     }

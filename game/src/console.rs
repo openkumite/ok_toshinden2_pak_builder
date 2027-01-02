@@ -78,10 +78,39 @@ mod at {
     pub const SOUND_TO: u32 = 0x801c_7f54;
     /// How many of the title's codes for hidden fighters were entered.
     pub const CODES: u32 = 0x1f80_004c;
+    /// Set the sound library and the driver to stereo or mono.
+    pub const STEREO: u32 = 0x8019_5db4;
+    pub const MONO: u32 = 0x8019_5da0;
+    pub const SOUND_TYPE: u32 = 0x8018_86a4;
     pub const TERMINATOR: u32 = 0x1c_5ec8;
     /// The GPU's kind and, 4 bytes on, the size of its memory: `ResetGraph` finds them out.
     pub const GRAPH: u32 = 0x801c_5e0c;
 }
+
+/// What the options page sets: where, and its least and highest value.
+const OPTIONS: [(u32, u16, u16); 18] = [
+    (0x1f80_0108, 1, 3), // bouts to win
+    (0x1f80_010a, 0, 7), // difficulty
+    (0x1f80_010e, 0, 2), // time
+    (0x1f80_0110, 0, 5), // life
+    (0x1f80_0112, 0, 5),
+    (0x1f80_0114, 0, 2), // defense
+    (0x1f80_0116, 0, 2),
+    (0x1f80_011c, 0, 3), // camera
+    (MONO, 0, 1),
+    (0x1f80_0122, 0, 1),  // player select
+    (0x801a_03cc, 4, 10), // what R1, R2, L1 and L2 do
+    (0x801a_03ce, 4, 10),
+    (0x801a_03d0, 4, 10),
+    (0x801a_03d2, 4, 10),
+    (0x801a_03d4, 4, 10),
+    (0x801a_03d6, 4, 10),
+    (0x801a_03d8, 4, 10),
+    (0x801a_03da, 4, 10),
+];
+const MONO: u32 = 0x1f80_011e;
+/// The values of the options page.
+pub type Options = [u16; OPTIONS.len()];
 
 /// The library functions done here.
 const HOOKS: [u32; 38] = [
@@ -487,6 +516,25 @@ impl Console {
     /// As if both codes for hidden fighters had been entered.
     pub fn unlock(&mut self) {
         self.cpu.set_u16(at::CODES, 2);
+    }
+    pub fn options(&self) -> Options {
+        OPTIONS.map(|(at, ..)| self.cpu.u16(at))
+    }
+    /// As if they had been set on the options page. (Values that it does not have are left out.)
+    pub fn set_options(&mut self, options: &Options) -> Result<()> {
+        for ((at, least, most), &v) in OPTIONS.into_iter().zip(options) {
+            if !(least..=most).contains(&v) || self.cpu.u16(at) == v {
+                continue;
+            }
+            self.cpu.set_u16(at, v);
+            if at == MONO {
+                // the page tells the sound driver, too
+                let (mix, driver) = (if v == 0 { at::STEREO } else { at::MONO }, at::SOUND_TYPE);
+                self.cpu.interrupt(&mut self.machine, mix, [0; 2])?;
+                self.cpu.interrupt(&mut self.machine, driver, [v.into(), 0])?;
+            }
+        }
+        Ok(())
     }
     /// The title's chosen line, our own among them.
     pub fn line(&self) -> u8 {

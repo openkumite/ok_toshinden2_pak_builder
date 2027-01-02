@@ -40,6 +40,7 @@ out of the pak after the converter reads them, so they still require an intact d
 ## Controls
 
 The buttons are the original's, and **Options** in the game's menu changes what the shoulder buttons do.
+What is set there is kept for the next time. Matches in a room use the disc's own settings.
 
 | PlayStation | In a fight | Solo keyboard | Pad |
 | --- | --- | --- | --- |
@@ -51,7 +52,7 @@ The buttons are the original's, and **Options** in the game's menu changes what 
 | Start | Pause | Enter | Start |
 
 - Any button skips the opening, logos and movie, at once.
-- Esc goes back to the title as the console's reset button does, and leaves the game from there. Options are lost.
+- Esc goes back to the title as the console's reset button does, and leaves the game from there.
 - In **VS HUMAN** two players share the keyboard: P1 uses WASD with F, G, V, B and P2 uses the arrows with semicolon,
   quote, period, slash. In a one-player game a second pad can join at any time with Start.
 - A fight pauses when the window loses the focus.
