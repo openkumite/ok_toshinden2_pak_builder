@@ -14,25 +14,29 @@ const LEAVE: u8 = 150;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rule {
+    /// Everybody for themselves.
+    Free,
+    Teams,
     /// The original's VS HUMAN.
     Duel,
 }
 impl Rule {
-    const ALL: [Self; 1] = [Self::Duel];
+    const ALL: [Self; 3] = [Self::Free, Self::Teams, Self::Duel];
     fn label(self) -> &'static str {
-        ["1 VS 1"][self as usize]
+        ["FREE FOR ALL", "2 VS 2", "1 VS 1"][self as usize]
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
+    Here,
     Host,
     Join,
 }
 impl Way {
-    const ALL: [Self; 2] = [Self::Host, Self::Join];
+    const ALL: [Self; 3] = [Self::Here, Self::Host, Self::Join];
     fn label(self) -> &'static str {
-        ["HOST A ROOM", "JOIN A ROOM"][self as usize]
+        ["THIS DEVICE", "HOST A ROOM", "JOIN A ROOM"][self as usize]
     }
 }
 
@@ -40,6 +44,9 @@ impl Way {
 pub enum Row {
     Way,
     Rule,
+    Fighters,
+    Players,
+    Arena,
     Code,
     Server,
     Play,
@@ -47,7 +54,7 @@ pub enum Row {
 }
 impl Row {
     fn label(self) -> &'static str {
-        ["CONNECTION", "RULES", "ROOM CODE", "SERVER", "START", "EXIT"][self as usize]
+        ["CONNECTION", "RULES", "FIGHTERS", "PLAYERS", "ARENA", "ROOM CODE", "SERVER", "START", "EXIT"][self as usize]
     }
 }
 
@@ -62,15 +69,48 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setup {
     pub rule: Rule,
+    pub fighters: u8,
+    /// The rest are the computer's.
     pub humans: u8,
+    /// Whose, from 1; 0: any.
+    pub arena: u8,
+    pub seed: u32,
     /// All fighters can be chosen.
     pub all: bool,
 }
 impl Setup {
-    fn valid(&self) -> bool {
-        self.humans == 2
+    pub fn valid(&self) -> bool {
+        let fighters = match self.rule {
+            Rule::Free => 3..=4,
+            Rule::Teams => 4..=4,
+            Rule::Duel => 2..=2,
+        };
+        let least = if self.rule == Rule::Duel { 2 } else { 1 };
+        fighters.contains(&self.fighters)
+            && (least..=self.fighters).contains(&self.humans)
+            && usize::from(self.arena) < ARENAS.len()
     }
 }
+
+/// By whose they are.
+const ARENAS: [&str; 16] = [
+    "ANY",
+    "EIJI",
+    "KAYIN",
+    "SOFIA",
+    "RUNGO",
+    "FO",
+    "MONDO",
+    "DUKE",
+    "ELLIS",
+    "GAIA",
+    "TRACY",
+    "CHAOS",
+    "URANUS",
+    "MASTER",
+    "VERMILION",
+    "SHO",
+];
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
@@ -92,6 +132,8 @@ pub struct Party {
     pub phase: Phase,
     row: usize,
     way: Way,
+    /// This pak has what fights of more than two need.
+    more: bool,
     pub setup: Setup,
     code: [u8; 5],
     /// The server's address and its port, a digit each, unless a name was typed.
@@ -132,12 +174,17 @@ pub fn unpack(sent: u16) -> u16 {
 }
 
 impl Party {
-    pub fn new(all: bool) -> Self {
+    pub fn new(all: bool, more: bool) -> Self {
         let mut p = Self {
             phase: Phase::Setup,
             row: 0,
-            way: Way::Host,
-            setup: Setup { rule: Rule::Duel, humans: 2, all },
+            way: Way::Here,
+            more,
+            setup: if more {
+                Setup { rule: Rule::Free, fighters: 4, humans: 1, arena: 0, seed: 0, all }
+            } else {
+                Setup { rule: Rule::Duel, fighters: 2, humans: 2, arena: 0, seed: 0, all }
+            },
             code: [0; 5],
             server: [1, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 3, 5, 3, 6],
             url: sdk::preferences().server,
@@ -166,7 +213,18 @@ impl Party {
     }
     fn rows(&self) -> &'static [Row] {
         match self.way {
-            Way::Host => &[Row::Way, Row::Rule, Row::Code, Row::Server, Row::Play, Row::Back],
+            Way::Here => &[Row::Way, Row::Rule, Row::Fighters, Row::Players, Row::Arena, Row::Play, Row::Back],
+            Way::Host => &[
+                Row::Way,
+                Row::Rule,
+                Row::Fighters,
+                Row::Players,
+                Row::Arena,
+                Row::Code,
+                Row::Server,
+                Row::Play,
+                Row::Back,
+            ],
             // the rest is the host's to say
             Way::Join => &[Row::Way, Row::Code, Row::Server, Row::Play, Row::Back],
         }
@@ -195,7 +253,7 @@ impl Party {
     }
     /// Back to the setup, out of a room.
     pub fn close(&mut self, note: &str) {
-        if self.phase != Phase::Setup {
+        if self.online() && self.phase != Phase::Setup {
             sdk::room_leave();
         }
         (self.phase, self.note) = (Phase::Setup, note.into());
@@ -208,16 +266,39 @@ impl Party {
         sdk::typing(digit.is_some() && self.rows()[self.row] == Row::Server);
     }
     fn change(&mut self, by: isize) {
-        match self.rows()[self.row] {
+        let row = self.rows()[self.row];
+        let s = &mut self.setup;
+        match row {
             Row::Way => {
                 self.way = Way::ALL[cycle(self.way as usize, by, Way::ALL.len())];
                 if self.way == Way::Host {
                     self.draw_code();
                 }
             }
-            Row::Rule => self.setup.rule = Rule::ALL[cycle(self.setup.rule as usize, by, Rule::ALL.len())],
+            Row::Rule if !self.more => self.note = "THIS PAK WAS MADE WITHOUT FIGHTS OF MORE THAN TWO".into(),
+            Row::Rule => {
+                s.rule = Rule::ALL[cycle(s.rule as usize, by, Rule::ALL.len())];
+                s.fighters = if s.rule == Rule::Duel { 2 } else { 4 };
+            }
+            Row::Fighters if s.rule == Rule::Free => s.fighters = 7 - s.fighters,
+            Row::Players => {
+                let (least, most) = self.seats();
+                let s = &mut self.setup;
+                s.humans = least + cycle((s.humans - least).into(), by, (most - least + 1).into()) as u8;
+            }
+            Row::Arena if s.rule != Rule::Duel => s.arena = cycle(s.arena.into(), by, ARENAS.len()) as u8,
             _ => {}
         }
+        let (least, most) = self.seats();
+        self.setup.humans = self.setup.humans.clamp(least, most);
+    }
+    /// The fewest and the most people.
+    fn seats(&self) -> (u8, u8) {
+        let all = self.setup.fighters;
+        (if self.way == Way::Here && self.setup.rule != Rule::Duel { 1 } else { 2 }, all)
+    }
+    pub fn online(&self) -> bool {
+        self.way != Way::Here
     }
     fn setting(&mut self, pressed: u16, input: &Input) -> News {
         let row = self.rows()[self.row];
@@ -256,18 +337,24 @@ impl Party {
         } else if pressed & CONFIRM != 0 {
             match row {
                 Row::Code | Row::Server => self.edit(Some(0)),
-                Row::Play => self.play(),
+                Row::Play => return self.play(),
                 Row::Back => return News::Leave,
                 _ => self.change(1),
             }
         }
         News::None
     }
-    fn play(&mut self) {
+    fn play(&mut self) -> News {
         self.note.clear();
+        self.setup.seed = sdk::random() as u32;
+        self.seat = 0;
+        if !self.online() {
+            self.phase = Phase::Match;
+            return News::Begin;
+        }
         let Some(address) = self.address() else {
             self.note = "THIS IS NO SERVER ADDRESS".into();
-            return;
+            return News::None;
         };
         let saved = Saved { code: self.code, server: self.server, url: self.url.clone() };
         if let Ok(data) = serde_json::to_vec(&saved) {
@@ -280,6 +367,7 @@ impl Party {
         } else {
             self.note = "THE ROOM CANNOT BE OPENED".into();
         }
+        News::None
     }
     /// A tick of the setup page. `held`: the first pad.
     pub fn tick(&mut self, held: u16, input: &Input) -> News {
@@ -295,6 +383,7 @@ impl Party {
             Room::Failed(why) => self.close(&why.to_ascii_uppercase()),
             Room::Waiting { connected } => self.connected = connected,
             Room::Playing { seat, setup } => match serde_json::from_str::<Setup>(&setup) {
+                Ok(s) if s.rule != Rule::Duel && !self.more => self.close("THIS PAK HAS NO FIGHTS OF MORE THAN TWO"),
                 Ok(s) if s.valid() && seat < s.humans => {
                     (self.setup, self.seat, self.phase) = (s, seat.into(), Phase::Match);
                     (self.stalled, self.leaving) = (0, 0);
@@ -329,7 +418,7 @@ impl Party {
         if self.leaving > 0 {
             Some("Press Back again to leave the match")
         } else if self.stalled > 30 {
-            Some("Waiting for the other player…")
+            Some("Waiting for the other players…")
         } else {
             None
         }
@@ -342,12 +431,20 @@ impl Party {
         let mut boxes = vec![];
         if self.phase == Phase::Setup {
             for (i, row) in self.rows().iter().enumerate() {
-                let y = 52 + 18 * i;
+                let y = 44 + 16 * i;
                 let chosen = i == self.row;
                 let color = if chosen { Color::Chosen } else { Color::Plain };
                 let value = match row {
                     Row::Way => self.way.label().into(),
                     Row::Rule => self.setup.rule.label().into(),
+                    Row::Fighters => self.setup.fighters.to_string(),
+                    Row::Players if self.setup.humans == self.setup.fighters => self.setup.humans.to_string(),
+                    Row::Players => {
+                        let (people, rest) = (self.setup.humans, self.setup.fighters - self.setup.humans);
+                        format!("{people} AND {rest} OF THE COMPUTER")
+                    }
+                    Row::Arena if self.setup.rule == Rule::Duel => "CHOSEN BY THE PLAYERS".into(),
+                    Row::Arena => ARENAS[usize::from(self.setup.arena)].into(),
                     Row::Code => self.code(),
                     Row::Server => self.server().to_ascii_uppercase(),
                     Row::Play | Row::Back => String::new(),
@@ -363,14 +460,15 @@ impl Party {
                     }
                 }
                 if chosen {
-                    let (x, w, h) = (40, 432, if self.digit.is_some() { 20 } else { 12 });
+                    let (x, w, h) = (40, 432, if self.digit.is_some() { 18 } else { 12 });
                     boxes.push(([x, y as u16 - 2, w, h], [0x20, 0x20, 0x30]));
                     boxes.push(([x - 1, y as u16 - 3, w + 2, h + 2], [0xff, 0xc8, 0]));
                 }
             }
         } else {
             let (have, want) = (self.connected.max(1), self.setup.humans);
-            lines.push(line(136, 84, Color::Plain, "WAITING FOR THE OTHER PLAYER"));
+            let who = if want > 2 { "WAITING FOR THE OTHER PLAYERS" } else { "WAITING FOR THE OTHER PLAYER" };
+            lines.push(line(136, 84, Color::Plain, who));
             lines.push(line(184, 108, Color::Chosen, &format!("ROOM CODE  {}", self.code())));
             if self.way == Way::Host {
                 lines.push(line(208, 132, Color::Plain, &format!("{have} OF {want} HERE")));
@@ -378,7 +476,7 @@ impl Party {
             lines.push(line(200, 168, Color::Plain, "CIRCLE  BACK"));
         }
         let note: String = self.note.chars().take(56).collect();
-        lines.push(line(256 - note.chars().count() * 4, 184, Color::Dark, &note));
+        lines.push(line(256 - note.chars().count() * 4, 204, Color::Dark, &note));
         (lines, boxes)
     }
 }

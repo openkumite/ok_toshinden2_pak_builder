@@ -268,7 +268,7 @@ fn a_room_carries_every_button() {
         for across in [0, pad::LEFT, pad::RIGHT] {
             for down in [0, pad::UP, pad::DOWN] {
                 for attacks in 0..32u16 {
-                    let held = shoulder | across | down | attacks >> 1 << 12 | attacks % 2 * pad::START;
+                    let held = shoulder | across | down | attacks >> 1 << 12 | (attacks % 2 * pad::START);
                     let sent = party::pack(held);
                     assert!(sent < 1 << 11, "{held:x}: {sent:x}");
                     assert_eq!(party::unpack(sent), held);
@@ -342,8 +342,15 @@ fn engine(path: std::ffi::OsString, seat: usize, meeting: Arc<Mutex<Meeting>>) {
 /// Two players meet by the title's own line, fight, and one leaves: all the time both programs are the same.
 #[test]
 fn two_players_meet_in_a_room() {
+    meet(party::Rule::Duel, 2400);
+}
+/// And with two of the computer's.
+#[test]
+fn two_of_four_meet_in_a_room() {
+    meet(party::Rule::Free, 2400);
+}
+fn meet(rule: party::Rule, ticks: usize) {
     let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
-    const TICKS: usize = 2400;
     let meeting = Arc::new(Mutex::new(Meeting::default()));
     let play = |seat: usize| {
         engine(path.clone(), seat, meeting.clone());
@@ -360,13 +367,17 @@ fn two_players_meet_in_a_room() {
         assert_eq!((g.mode(), g.console.line()), (mode::TITLE, page::LINE), "from the first line up to ours");
         press(&mut g, cross);
         assert_eq!(g.mode(), mode::OPTIONS);
-        if seat == 1 {
-            press(&mut g, cross);
+        // to a host's room, or to join one; the rules are the host's
+        (0..1 + seat).for_each(|_| press(&mut g, button::RIGHT));
+        if seat == 0 {
+            press(&mut g, button::DOWN);
+            (0..rule as usize).for_each(|_| press(&mut g, button::RIGHT));
+            press(&mut g, button::UP);
         }
-        (0..4 - seat).for_each(|_| press(&mut g, button::DOWN));
+        (0..if seat == 0 { 7 } else { 3 }).for_each(|_| press(&mut g, button::DOWN));
         press(&mut g, cross);
-        let (mut modes, mut seed, mut held) = (vec![], seat as u32 + 5, 0);
-        while meeting.lock().unwrap().ticks.len() < TICKS {
+        let (mut modes, mut seed, mut held, mut fought) = (vec![], seat as u32 + 5, 0, false);
+        while meeting.lock().unwrap().ticks.len() < ticks {
             if g.party.as_ref().is_some_and(|p| p.stalled > 0) {
                 std::thread::yield_now();
             } else {
@@ -376,6 +387,7 @@ fn two_players_meet_in_a_room() {
                 }
             }
             tick(&mut g, held);
+            fought |= g.brawl.as_ref().and_then(brawl::Brawl::melee).is_some_and(|m| m.ticks > 300);
             if modes.last() != Some(&g.mode()) {
                 modes.push(g.mode());
             }
@@ -392,16 +404,251 @@ fn two_players_meet_in_a_room() {
         }
         assert!(g.party.as_ref().is_some_and(|p| p.phase == Phase::Setup), "the page again");
         assert_eq!(g.mode(), mode::OPTIONS);
+        assert!(g.brawl.is_none());
+        assert_eq!(fought, rule != party::Rule::Duel);
         modes
     };
     let modes = std::thread::scope(|s| {
         let other = s.spawn(|| play(1));
         [play(0), other.join().unwrap()]
     });
-    assert!(modes[0].contains(&mode::VERSUS) && modes[0].contains(&0x4220), "{modes:x?}");
+    let original = modes[0].contains(&mode::VERSUS) && modes[0].contains(&0x4220);
+    assert_eq!(original, rule == party::Rule::Duel, "{modes:x?}");
     let m = meeting.lock().unwrap();
     let both: Vec<_> = m.ticks.iter().filter_map(|[a, b]| a.zip(*b)).collect();
-    assert!(both.len() >= TICKS - 1);
+    assert!(both.len() >= ticks - 1);
     assert!(both.iter().any(|(a, b)| a.0 != b.0));
     assert_eq!(both.iter().position(|(a, b)| a.1 != b.1), None, "the same on both");
+}
+
+#[test]
+fn reads_the_discs_pictures() {
+    let block = |x: u16, size: [u16; 2], data: &[u16]| {
+        let head = [12 + 2 * data.len() as u16, 0, x, 0, size[0], size[1]];
+        head.iter().chain(data).flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()
+    };
+    // four dots of two palettes' colors
+    let mut file = [0x10u32, 8].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+    file.extend(block(0, [16, 2], &(0..32).map(|i| if i % 16 == 1 { 31 } else { 0 }).collect::<Vec<_>>()));
+    file.extend(block(0, [1, 1], &[0x0010]));
+    let t = hud::Tim::parse(&file).unwrap();
+    assert_eq!((t.size, &t.texels[..], t.palettes.len()), ([4, 1], &[0, 1, 0, 0][..], 2));
+    assert_eq!(t.rgba(Some(&t.palettes[1]))[..8], [0, 0, 0, 0, 255, 0, 0, 255]);
+    (0..file.len()).for_each(|n| assert!(hud::Tim::parse(&file[..n]).is_err(), "{n}"));
+}
+
+fn setup(rule: party::Rule, fighters: u8, humans: u8, seed: u32) -> party::Setup {
+    party::Setup { rule, fighters, humans, arena: 0, seed, all: true }
+}
+
+#[test]
+fn everybody_chooses_a_fighter() {
+    use brawl::Choice;
+    let mut c = Choice::new(&setup(party::Rule::Free, 4, 2, 9), 15);
+    c.tick([0; 4]);
+    // up from the first row to the last, and both take the same
+    c.tick([pad::UP, pad::LEFT, 0, 0]);
+    c.tick([0; 4]);
+    assert_eq!([c.picks[0].who, c.picks[1].who], [10, 0]);
+    c.tick([pad::CROSS, pad::UP, 0, 0]);
+    c.tick([0; 4]);
+    c.tick([pad::DOWN, pad::CROSS, 0, 0]);
+    assert_eq!([c.picks[0].who, c.picks[1].who], [10, 10], "who has chosen stays");
+    assert!(c.picks[0].costume != c.picks[1].costume, "they differ");
+    assert!(c.picks.iter().all(|p| p.ready && p.who < 15 && p.costume < 4));
+    assert!(
+        (0..4).all(|i| (0..i).all(|j| (c.picks[i].who, c.picks[i].costume) != (c.picks[j].who, c.picks[j].costume)))
+    );
+    assert!((0..100).any(|_| c.tick([0; 4]).0));
+}
+
+#[test]
+fn a_setup_from_a_room_is_checked() {
+    use party::Rule::*;
+    for (rule, fighters, humans, good) in
+        [(Free, 4, 1, true), (Free, 3, 3, true), (Free, 2, 2, false), (Free, 4, 5, false), (Free, 4, 0, false)]
+            .into_iter()
+            .chain([(Teams, 4, 4, true), (Teams, 3, 2, false), (Duel, 2, 2, true), (Duel, 2, 1, false)])
+    {
+        assert_eq!(setup(rule, fighters, humans, 0).valid(), good, "{rule:?} {fighters} {humans}");
+    }
+    assert!(!party::Setup { arena: 16, ..setup(Free, 4, 2, 0) }.valid());
+}
+
+/// The pak's fighters, if there is one: `who`.
+fn fighters(who: &[usize]) -> Option<Vec<Arc<ok_toshinden2_fight::Fighter>>> {
+    let path = std::env::var_os("OK_TOSHINDEN2_PAK")?;
+    let mut pak = Pak::open(BufReader::new(File::open(path).unwrap())).unwrap();
+    let all: ok_toshinden2_fight::Manifest =
+        serde_json::from_slice(&pak.read("assets/manifest.json").unwrap()).unwrap();
+    let mut one = |n: &usize| {
+        let file = pak.read(&format!("assets/{}", all.fighters[*n].file)).unwrap();
+        Arc::new(ok_toshinden2_fight::Fighter::read(&all, *n, &file).unwrap())
+    };
+    Some(who.iter().map(&mut one).collect())
+}
+
+fn rules_hold(m: &melee::Melee) {
+    for (i, s) in m.seats.iter().enumerate() {
+        let (at, life) = (s.guest.position(), s.health(&m.seats));
+        assert!(at.is_finite() && (0..=10000).contains(&life), "{i}: {at} {life}");
+        assert!(s.out.is_some() || at.x.abs().max(at.z.abs()) < melee::EDGE + 1., "{i} at {at} in {:?}", m.phase);
+        assert!(m.foes(i, s.target) || m.seats.len() < 2, "{i} is after a friend");
+        assert!((0. ..=1.).contains(&s.guest.power()));
+        if let Some(j) = s.holds {
+            assert_eq!(m.seats[j].held, Some(i));
+        }
+        if let Some(j) = s.held {
+            assert_eq!(m.seats[j].holds, Some(i));
+        }
+    }
+    assert!((m.axis.length() - 1.).abs() < 0.01 && m.wins.iter().all(|w| *w <= melee::GOAL));
+}
+
+/// Whole matches of the computer's fighters, and of buttons pressed at random, by every rule.
+fn brawl(teams: bool, who: [usize; 4], count: usize, humans: usize, seed: u32) {
+    let Some(all) = fighters(&who[..count]) else { return };
+    let mut games = [0, 1].map(|_| melee::Melee::new(&all, humans, teams));
+    let mut ends = std::collections::HashSet::new();
+    let (mut seed, mut held, mut blows) = (seed, [0u16; 4], 0);
+    for tick in 0..80_000 {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        if seed >> 29 == 0 {
+            held[(seed >> 8 & 3) as usize] =
+                (seed >> 12) as u16 & !pad::START & party::unpack((seed >> 17) as u16 & 0x7ff);
+        }
+        let life: i32 = games[0].seats.iter().map(|s| s.health(&games[0].seats)).sum();
+        games.iter_mut().for_each(|m| m.tick(held));
+        let m = &games[0];
+        blows += usize::from(m.seats.iter().map(|s| s.health(&m.seats)).sum::<i32>() < life);
+        rules_hold(m);
+        if let melee::Phase::Down(0, end) = m.phase {
+            ends.insert(format!("{end:?}"));
+        }
+        if tick % 16 == 0 {
+            assert_eq!(games[0].hash(), games[1].hash(), "tick {tick}");
+        }
+        if m.phase == melee::Phase::Over {
+            let best = m.wins.iter().max().unwrap();
+            assert!(*best == melee::GOAL || m.round == 9);
+            println!("{count} fighters, {humans} at random: {tick} ticks, {} rounds, {ends:?}, {blows} blows", m.round);
+            assert!(blows > 20, "nobody fights");
+            return;
+        }
+    }
+    panic!("no end: {:?} in round {}", games[0].phase, games[0].round);
+}
+
+#[test]
+fn four_fight_for_themselves() {
+    brawl(false, [0, 5, 8, 11], 4, 0, 1);
+}
+#[test]
+fn two_fight_two() {
+    brawl(true, [1, 2, 6, 14], 4, 0, 2);
+}
+#[test]
+fn three_fight_with_any_buttons() {
+    brawl(false, [3, 10, 12, 0], 3, 3, 3);
+}
+#[test]
+fn teams_fight_with_any_buttons() {
+    brawl(true, [4, 7, 9, 13], 4, 2, 4);
+}
+
+/// Numbers without a pattern, the same each time.
+struct Dice(u32);
+impl Dice {
+    fn roll(&mut self, of: u32) -> u32 {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 >> 8) % of
+    }
+}
+
+#[test]
+fn any_buttons_and_rooms_on_the_page() {
+    use sdk::{Call, Room};
+    for (seed, more) in (0..8).flat_map(|s| [(s, true), (s, false)]) {
+        let (mut rooms, mut saved) = (Dice(seed), None::<Vec<u8>>);
+        sdk::set_handler(move |call| match call {
+            Call::Random => postcard::to_allocvec(&u64::from(rooms.roll(1 << 24))).ok(),
+            Call::SaveRead(_) => saved.clone(),
+            Call::SaveWrite { data, .. } => {
+                saved = Some(data.to_vec());
+                // (or what something else left there)
+                if rooms.roll(4) == 0 {
+                    let at = rooms.roll(data.len() as u32) as usize;
+                    saved.as_mut()?[at] = rooms.roll(256) as u8;
+                }
+                Some(vec![])
+            }
+            Call::RoomOpen { .. } if rooms.roll(5) == 0 => None,
+            Call::RoomOpen { .. } => Some(vec![]),
+            Call::RoomState => {
+                let n = |r: &mut Dice| r.roll(7);
+                let rule = ["Free", "Teams", "Duel", "Other"][rooms.roll(4) as usize];
+                let setup = format!(
+                    "{{\"rule\":\"{rule}\",\"fighters\":{},\"humans\":{},\"arena\":{},\"seed\":1,\"all\":true}}",
+                    n(&mut rooms),
+                    n(&mut rooms),
+                    rooms.roll(20)
+                );
+                let room = match rooms.roll(40) {
+                    0 => Room::Failed("No such room".into()),
+                    1 => Room::Playing { seat: rooms.roll(4) as u8, setup },
+                    2 => Room::Playing { seat: 0, setup: setup[..rooms.roll(setup.len() as u32) as usize].into() },
+                    n => Room::Waiting { connected: (n % 4) as u8 },
+                };
+                postcard::to_allocvec(&room).ok()
+            }
+            _ => None,
+        });
+        let (mut party, mut dice, mut begun) = (party::Party::new(true, more), Dice(seed + 100), 0);
+        for _ in 0..20_000 {
+            let held = if dice.roll(50) == 0 { 0x5a50 } else { 1 << dice.roll(16) & 0xfff8 };
+            let held = if dice.roll(2) == 0 { 0 } else { held as u16 };
+            match party.tick(held, &sdk::Input::default()) {
+                party::News::None => {}
+                party::News::Begin => {
+                    assert!(party.setup.valid(), "{:?}", party.setup);
+                    assert!(more || party.setup.rule == party::Rule::Duel);
+                    begun += 1;
+                    party.close("");
+                }
+                party::News::Leave => party = party::Party::new(true, more),
+            }
+            let (lines, _) = party.page();
+            assert!(!lines.is_empty());
+        }
+        assert!(begun > 0, "no match in all that");
+    }
+}
+
+#[test]
+fn damaged_pictures_are_refused() {
+    // (one of 4 bits with two palettes)
+    let word = |n: u32| n.to_le_bytes();
+    let half = |n: u16| n.to_le_bytes();
+    let mut whole = [word(0x10), word(8), word(12 + 64)].concat();
+    whole.extend([0, 480, 16, 2].map(half).concat());
+    whole.extend([0x42; 64]);
+    whole.extend(word(12 + 32));
+    whole.extend([320, 0, 4, 4].map(half).concat());
+    whole.extend([0x21; 32]);
+    let tim = hud::Tim::parse(&whole).unwrap();
+    assert_eq!((tim.size, tim.palettes.len()), ([16, 4], 2));
+    let mut dice = Dice(5);
+    for n in 0..20_000 {
+        let mut bad = whole.clone();
+        for _ in 0..=dice.roll(4) {
+            // (mostly its heads)
+            let at = [dice.roll(24), 84 + dice.roll(12), dice.roll(whole.len() as u32)][n % 3] as usize;
+            bad[at] = dice.roll(256) as u8;
+        }
+        bad.truncate(whole.len() - (dice.roll(3) == 0) as usize * dice.roll(whole.len() as u32) as usize);
+        if let Ok(t) = hud::Tim::parse(&bad) {
+            let rgba = t.rgba(t.palettes.first().map(|p| &p[..]));
+            assert_eq!(rgba.len(), 4 * t.size[0] * t.size[1]);
+        }
+    }
 }

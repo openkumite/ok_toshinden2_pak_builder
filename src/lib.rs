@@ -9,7 +9,7 @@ pub const GAME: Game = Game {
     id: pack::KIND,
     name: TITLE,
     version: env!("CARGO_PKG_VERSION"),
-    data: 3,
+    data: 4,
     stage: Some("ALPHA"),
     inputs: &[Input {
         id: pack::KIND,
@@ -19,14 +19,19 @@ pub const GAME: Game = Game {
         required: true,
         kind: InputKind::Image,
         types: &[],
-        bytes: 596_000_000,
+        bytes: 809_000_000,
         optional: &[
+            Part { id: "fights", name: "Fights of three and four", bytes: 213_000_000 },
             Part { id: "music", name: "CD music", bytes: 436_000_000 },
             Part { id: "endings", name: "Ending audio", bytes: 81_000_000 },
             Part { id: "movies", name: "Opening movie", bytes: 63_000_000 },
         ],
     }],
 };
+
+/// Banks of sounds that only the program plays, and their folders.
+const SONGS: [(&str, &str); 3] =
+    [("music", "sounds/music/"), ("continue", "sounds/continue/"), ("name", "sounds/name/")];
 
 pub struct Toshinden2;
 
@@ -53,12 +58,22 @@ impl PakBuilder for Toshinden2 {
         // The converter writes relative paths. Stage its parallel writes before
         // Pak::take orders the files and adds the single assets/ prefix.
         let files = job.folder(game);
-        let (movies, endings) = (!skip("movies"), !skip("endings"));
+        let (movies, endings, fights) = (!skip("movies"), !skip("endings"), !skip("fights"));
         let dest = Renamed {
             to: &files,
             name: &|path| {
-                // the program brings its own models and sounds: the converted ones stay out
-                if !["disc/", "music/", "movies/"].iter().any(|p| path.starts_with(p))
+                // the program brings its own of everything; these are for the fights of more than two
+                let more = [
+                    "models/fighters/",
+                    "models/arenas/",
+                    "textures/fighters/",
+                    "textures/arenas/",
+                    "textures/effects/",
+                    "sounds/",
+                ];
+                let starts = |list: &[&str]| list.iter().any(|p| path.starts_with(p));
+                let more = fights && starts(&more) && !starts(&SONGS.map(|s| s.1));
+                if !(more || starts(&["disc/", "music/", "movies/"]))
                     || (!movies && path.starts_with("movies/"))
                     || (!endings && path.starts_with("music/ending_"))
                 {
@@ -84,11 +99,15 @@ impl PakBuilder for Toshinden2 {
         for list in pack::LISTS {
             if !match list {
                 "movies" => movies,
+                "fighters" | "arenas" | "sounds" => fights,
                 "endings" => endings,
                 _ => matches!(list, "disc" | "music"),
             } {
                 index[list] = serde_json::json!([]);
             }
+        }
+        if let Some(banks) = index["sounds"].as_array_mut() {
+            banks.retain(|b| !SONGS.iter().any(|s| b["bank"] == s.0));
         }
         files.write("manifest.json", &serde_json::to_vec(&index)?)?;
         (job.log)("[toshinden2] Writing the OpenKumite pak");

@@ -24,6 +24,8 @@ pub mod common {
     pub const BACK: usize = 4;
     pub const DASH_BACK: usize = 5;
     pub const CROUCH: usize = 6;
+    /// To the right and to the left of where they look.
+    pub const SIDE: [usize; 2] = [11, 12];
     /// Upwards, ahead, back.
     pub const JUMP: usize = 17;
     /// Light, and by eight on medium and heavy.

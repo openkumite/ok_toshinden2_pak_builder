@@ -29,8 +29,8 @@ fn advertises_one_disc_and_embeds_the_sdk_game() {
     let [disc] = game.inputs else { panic!("one disc") };
     assert_eq!((game.id, disc.id, disc.required, disc.kind), ("toshinden2", "toshinden2", true, InputKind::Image));
     assert_eq!(game.version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(game.data, 3);
-    assert_eq!(disc.optional.iter().map(|p| p.id).collect::<Vec<_>>(), ["music", "endings", "movies"]);
+    assert_eq!(game.data, 4);
+    assert_eq!(disc.optional.iter().map(|p| p.id).collect::<Vec<_>>(), ["fights", "music", "endings", "movies"]);
     assert_eq!(
         i64::from(toshinden2_pak::FORMAT),
         ok_toshinden2_converter::pack::FORMAT,
@@ -69,7 +69,19 @@ fn errors_preserve_a_finished_pak_and_clean_work_files() -> Result<()> {
     Ok(())
 }
 
-fn verify(path: &Path, music: bool, endings: bool, movies: bool) -> Result<()> {
+/// Every file an entry of the index names.
+fn files(item: &Value, all: &mut std::collections::BTreeSet<String>) {
+    match item {
+        Value::String(s) if s.contains('/') && s.rsplit('/').next().is_some_and(|n| n.contains('.')) => {
+            all.insert(format!("assets/{s}"));
+        }
+        Value::Array(list) => list.iter().for_each(|v| files(v, all)),
+        Value::Object(map) => map.iter().filter(|(k, _)| *k != "name").for_each(|(_, v)| files(v, all)),
+        _ => {}
+    }
+}
+
+fn verify(path: &Path, music: bool, endings: bool, movies: bool, fights: bool) -> Result<()> {
     let mut pak = Pak::open(BufReader::new(File::open(path)?))?;
     pak.verify()?;
     assert_eq!(pak.manifest().id, GAME.id);
@@ -86,17 +98,13 @@ fn verify(path: &Path, music: bool, endings: bool, movies: bool) -> Result<()> {
     assert_eq!(list("music").len(), if music { 17 } else { 0 });
     assert_eq!(list("endings").len(), if endings { 15 } else { 0 });
     assert_eq!(list("movies").len(), usize::from(movies));
+    assert_eq!([list("fighters").len(), list("arenas").len()], if fights { [15, 16] } else { [0; 2] });
     // The converter's paths are relative to assets/. Check in both directions
     // so a skipped part cannot leave either an orphan or a dangling entry.
     let mut expected = std::collections::BTreeSet::new();
     for category in ok_toshinden2_converter::pack::LISTS {
-        for item in list(category) {
-            for field in ["file", "sound"] {
-                if let Some(file) = item[field].as_str() {
-                    expected.insert(format!("assets/{file}"));
-                }
-            }
-        }
+        // (the arenas' skies are in their models, too)
+        list(category).iter().for_each(|item| files(item, &mut expected));
     }
     for name in &names {
         if matches!(name.as_str(), "manifest.json" | "logic.wasm" | "assets/manifest.json") {
@@ -106,9 +114,12 @@ fn verify(path: &Path, music: bool, endings: bool, movies: bool) -> Result<()> {
         if name.starts_with("assets/disc/") {
             continue;
         }
-        let magic = match name.rsplit('.').next().unwrap() {
+        let magic: &[u8] = match name.rsplit('.').next().unwrap() {
             "avi" => b"RIFF",
             "flac" => b"fLaC",
+            "wav" => b"RIFF",
+            "glb" => b"glTF",
+            "png" => b"\x89PNG",
             _ => panic!("Unexpected file {name}"),
         };
         assert_eq!(pak.read_part(name, 0, 4)?, magic, "{name}");
@@ -122,9 +133,15 @@ fn whole_disc_and_optional_parts() -> Result<()> {
     let Some(disc) = std::env::var_os("TOSHINDEN2_DISC") else { return Ok(()) };
     let temp = tempfile::tempdir()?;
     let out = temp.path().join("game.pak");
-    for skip in [&[][..], &["music", "movies", "endings"]] {
+    for skip in [&[][..], &["music", "movies", "endings", "fights"]] {
         build(GAME.id, Some(Path::new(&disc)), &out, false, skip)?;
-        verify(&out, !skip.contains(&"music"), !skip.contains(&"endings"), !skip.contains(&"movies"))?;
+        verify(
+            &out,
+            !skip.contains(&"music"),
+            !skip.contains(&"endings"),
+            !skip.contains(&"movies"),
+            !skip.contains(&"fights"),
+        )?;
     }
     Ok(())
 }

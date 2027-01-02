@@ -1,18 +1,23 @@
 //! Runs the disc's own program: its menus, fights, opponents, camera, drawing lists and sound driver are the original's.
 //! Only what it asked the console for is done here ([`console`]), and shown and played by the engine.
+mod brawl;
 mod console;
 mod cpu;
 mod gpu;
+mod hud;
+mod melee;
 mod movie;
 mod page;
 mod party;
+mod ring;
 mod spu;
 
 use anyhow::{Context, Result, ensure};
+use brawl::Brawl;
 use console::{Console, Disc, Tune, pad};
 use kumite_sdk::{self as sdk, Draw, Game, Input, Key, MusicFile, TouchButton, TouchPlace, button};
 use movie::Movie;
-use party::{News, Party, Phase};
+use party::{News, Party, Phase, Rule};
 use serde::Deserialize;
 
 fn read(file: &str) -> Result<Vec<u8>> {
@@ -43,6 +48,9 @@ struct Catalog {
     music: Vec<Audio>,
     endings: Vec<Audio>,
     movies: Vec<Film>,
+    /// Only for fights of more than two, which a pak can be without.
+    #[serde(default)]
+    fighters: Vec<serde::de::IgnoredAny>,
 }
 
 /// The converter's format this plays.
@@ -181,6 +189,8 @@ struct Toshinden {
     all: bool,
     /// Matches with others, once the title's line for them was chosen.
     party: Option<Party>,
+    /// A match that is not the program's.
+    brawl: Option<Brawl>,
 }
 impl Toshinden {
     fn open() -> Result<Self> {
@@ -210,6 +220,7 @@ impl Toshinden {
             pause: 0,
             all: sdk::preferences().unlock_all,
             party: None,
+            brawl: None,
         })
     }
     fn mode(&self) -> u16 {
@@ -255,7 +266,17 @@ impl Toshinden {
     }
     /// In a room every computer plays the same program from its start.
     fn begin(&mut self) -> Result<()> {
+        let party = self.party.as_ref().map(|p| (p.setup, p.online(), p.seat));
+        if let Some((setup, online, seat)) = party.filter(|p| p.0.rule != Rule::Duel) {
+            self.brawl = Some(Brawl::open(setup, online.then_some(seat))?);
+            sdk::share_keyboard(!online && setup.humans > 1);
+            return Ok(());
+        }
         self.reset()?;
+        if party.is_some_and(|p| !p.1) {
+            // on this device it is just the original's own
+            self.party = None;
+        }
         self.open_line(2, mode::VERSUS)
     }
     /// What the others' page does with a tick; the program itself gets no buttons meanwhile.
@@ -294,6 +315,9 @@ impl Toshinden {
     }
     fn tick(&mut self, input: &Input) -> Result<()> {
         let back = input.keys.iter().any(|(_, k)| *k == Key::Back);
+        if self.brawl.is_some() {
+            return self.fray(input, back);
+        }
         let online = self.party.as_ref().is_some_and(|p| p.phase == Phase::Match);
         if self.party.is_some() && !online {
             self.party(input)?;
@@ -327,7 +351,7 @@ impl Toshinden {
         }
         if self.mode() == mode::TITLE && self.console.line() == page::LINE && pads[0] & (pad::CROSS | pad::START) != 0 {
             self.console.effect(CHOICE)?;
-            return self.open_party(Party::new(self.all));
+            return self.open_party(Party::new(self.all, !self.data.fighters.is_empty()));
         }
         self.step(pads)?;
         // two on one keyboard
@@ -337,6 +361,43 @@ impl Toshinden {
             _ => {}
         }
         Ok(())
+    }
+    /// A tick of a match of up to four.
+    fn fray(&mut self, input: &Input, back: bool) -> Result<()> {
+        let (Some(party), Some(brawl)) = (&mut self.party, &mut self.brawl) else { return Ok(()) };
+        let mut on = true;
+        let pads = if party.online() {
+            let pads = party.shared(buttons(input.pads[0]), brawl.hash(), back);
+            on = party.phase == Phase::Match;
+            pads
+        } else {
+            on &= !back;
+            if input.blurred && !brawl.paused {
+                brawl.stop();
+            }
+            Some(input.pads.map(buttons))
+        };
+        if let Some(pads) = pads.filter(|_| on) {
+            let mut sound = None;
+            on = brawl.tick(pads, &mut sound)?;
+            if let Some(sound) = sound {
+                self.console.effect(sound)?;
+            }
+        }
+        if on {
+            return if self.brawl.as_ref().is_some_and(Brawl::choosing) { self.step([0; 2]) } else { Ok(()) };
+        }
+        self.tune = None;
+        sdk::duck(false);
+        sdk::music_file(None);
+        sdk::share_keyboard(false);
+        self.brawl = None;
+        let Some(mut party) = self.party.take() else { return Ok(()) };
+        if party.phase == Phase::Match {
+            party.close("");
+        }
+        self.reset()?;
+        self.open_party(party)
     }
     /// A tick of a match in a room.
     fn together(&mut self, held: u16, back: bool) -> Result<()> {
@@ -415,9 +476,30 @@ impl Toshinden {
             play(&a.file, gain, self.console.tune_seconds());
         }
     }
+    fn banner(&self, size: [f32; 2], all: &mut Vec<Draw>) {
+        if let Some(text) = self.party.as_ref().filter(|p| p.phase == Phase::Match).and_then(Party::banner) {
+            let (wide, x, y) = (sdk::text_width(text, 20.) + 32., size[0] / 2., size[1] * 0.3);
+            all.push(Draw::Rect { at: [x - wide / 2., y - 20., wide, 40.], round: 8., color: [0, 0, 0, 200] });
+            all.push(Draw::Text {
+                text: text.into(),
+                at: [x, y],
+                size: 20.,
+                align: sdk::Align::Center,
+                row: sdk::Row::Middle,
+                mono: false,
+                color: [255; 4],
+            });
+        }
+    }
     fn draw(&mut self, size: [f32; 2]) -> Result<()> {
         let resized = size != self.size;
         self.size = size;
+        if let Some(brawl) = &mut self.brawl {
+            let mut all = brawl.draw(size)?;
+            self.banner(size, &mut all);
+            sdk::draw(all);
+            return Ok(());
+        }
         // 4:3 in the middle
         let (w, h) = (size[0].min(size[1] * 4. / 3.), size[1].min(size[0] * 0.75));
         let texture = if let (Some(beat), Some(movie)) = (self.console.movie(), &mut self.movie) {
@@ -444,19 +526,7 @@ impl Toshinden {
                 Draw::Rect { at: [0., 0., size[0], size[1]], round: 0., color: [0, 0, 0, 255] },
                 Draw::Mesh { sheet: SCREEN, vertices, indices },
             ];
-            if let Some(text) = self.party.as_ref().filter(|p| p.phase == Phase::Match).and_then(Party::banner) {
-                let (wide, x, y) = (sdk::text_width(text, 20.) + 32., size[0] / 2., size[1] * 0.3);
-                all.push(Draw::Rect { at: [x - wide / 2., y - 20., wide, 40.], round: 8., color: [0, 0, 0, 200] });
-                all.push(Draw::Text {
-                    text: text.into(),
-                    at: [x, y],
-                    size: 20.,
-                    align: sdk::Align::Center,
-                    row: sdk::Row::Middle,
-                    mono: false,
-                    color: [255; 4],
-                });
-            }
+            self.banner(size, &mut all);
             sdk::draw(all);
             return Ok(());
         };

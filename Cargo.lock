@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "ok_toshinden2_fight"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "ok_toshinden2_pak_builder"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -1044,12 +1044,15 @@ dependencies = [
 
 [[package]]
 name = "toshinden2_pak"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
+ "glam",
  "image",
  "kumite_pak",
  "kumite_sdk",
+ "ok_pak_common",
+ "ok_toshinden2_fight",
  "postcard",
  "serde",
  "serde_json",

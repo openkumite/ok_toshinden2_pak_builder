@@ -25,15 +25,16 @@ openkumite out/toshinden2.pak
 The CLI also accepts the folder containing a CUE and BIN files. Work files go beside the destination.
 If conversion fails or is cancelled, the previous finished pak stays in place.
 
-A full pak takes about 596 MB. Combine any of these options to reduce it to as little as 16 MB.
+A full pak takes about 809 MB. Combine any of these options to reduce it to as little as 16 MB.
 
 | CLI option | Omitted content | Space saved |
 | --- | --- | ---: |
+| `--without toshinden2/fights` | Models, effects and voices for fights of three and four | 213 MB |
 | `--without toshinden2/music` | CD tracks 02 through 18 | 436 MB |
 | `--without toshinden2/endings` | Ending audio | 81 MB |
 | `--without toshinden2/movies` | Opening AVI and audio | 63 MB |
 
-Omitting CD music allows a data-only image with complete raw sectors. The other two options leave files
+Omitting CD music allows a data-only image with complete raw sectors. The other options leave files
 out of the pak after the converter reads them, so they still require an intact data track.
 
 ## Controls
@@ -58,6 +59,23 @@ The buttons are the original's, and **Options** in the game's menu changes what 
 - With the launcher's **Unlock all characters** the fighters behind "?" (Uranus, Master, Vermilion, Sho) can be chosen
   from the start; without it the title's codes or winning the game show them, as on the console.
 
+## Multiplayer
+
+**MULTIPLAYER**, the line under **OPTIONS** in the title's menu, opens a page for matches with others:
+
+- **Connection**: on this device, or in a room over the network. The host's room has a code of five digits; who joins
+  enters it and the same server (the launcher's server is the default).
+- **Rules**: **Free for all** for three or four fighters, **2 VS 2**, or **1 VS 1**, which is the original's own
+  VS HUMAN. The computer takes the places that no player has.
+- All 15 fighters and their arenas can be chosen. An attack button chooses the costume, too.
+- In fights of more than two, L1 and L2 step aside to the front and to the back of the picture, and R1 or R2 turns to
+  the next opponent, whom an arrow marks. Friends cannot hurt each other.
+- Two rounds win. Who is struck over the ring's edge is out of the round.
+- In a room Esc twice leaves the match.
+
+The disc's program knows of two fighters only. Fights of more are the disc's models, motions, blows, sounds and display
+by rules written in Rust (`fight/` and `game/src/melee.rs`), so blows weigh a little differently there.
+
 ## How it works
 
 `game/` holds a small console of its own, in Rust compiled to WebAssembly:
@@ -67,6 +85,9 @@ The buttons are the original's, and **Options** in the game's menu changes what 
   These functions are replaced at their addresses; everything else is the disc's code.
 - `gpu.rs` draws the program's lists into the PlayStation's video memory, pixel for pixel: 512 x 240, with its rounding,
   blending and dithering. The engine only enlarges the finished picture.
+- `page.rs` adds the title's line and the page for multiplayer to the program; `party.rs` is what they do.
+- `melee.rs`, `ring.rs`, `hud.rs` and `brawl.rs` are the fights of three and four: their rules, 3D picture, display and
+  choice of fighters.
 - `spu.rs` plays the 24 voices the program's sound driver sets.
 
 Checked against an emulator with the same buttons: over 10,000 game ticks of fights the fighters, hits, camera and random
@@ -80,7 +101,7 @@ nothing is saved, as on the console.
 
 - `src/` implements the shared `PakBuilder`, CLI and installable module. The engine reads `manifest.json` and
   `logic.wasm` at the root. The converter index is `assets/manifest.json`, with paths relative to `assets/`.
-- Run `sh build_logic.sh` to rebuild only the logic. The current pak data version is 3.
+- Run `sh build_logic.sh` to rebuild only the logic. The current pak data version is 4.
 - With a sibling checkout of [ok_pak_common](https://github.com/openkumite/ok_pak_common), run
   `CARGO_ARGS=--locked sh ../ok_pak_common/build_module.sh . out` to create `out/toshinden2.builder`.
   The [CI workflow](.github/workflows/ci.yml) also uploads the module as the `builder` artifact.
