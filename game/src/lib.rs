@@ -254,7 +254,9 @@ impl Toshinden {
     fn prepare(&mut self) -> Result<()> {
         // (in a room all have the host's)
         let room = self.party.as_ref().is_some_and(|p| p.online() && p.phase == Phase::Match);
-        if self.mode() == mode::OPTIONS && self.party.is_none() && self.endings.is_none() {
+        // (a stopped fight's menu leads to the options, too)
+        let stopped = self.mode() & mode::FIGHT != 0 && self.console.cpu().u16(mode::PAUSED) != 0;
+        if (stopped || self.mode() == mode::OPTIONS) && self.party.is_none() && self.endings.is_none() {
             let now = self.console.options();
             if self.options.replace(now) != Some(now)
                 && let Ok(data) = serde_json::to_vec(&now)
@@ -493,9 +495,16 @@ impl Toshinden {
     }
     /// A tick of a match in a room.
     fn together(&mut self, held: u16, back: bool) -> Result<()> {
+        let over = self.at_title();
         let Some(party) = &mut self.party else { return Ok(()) };
+        if over {
+            // (somebody chose RESET in a stopped fight, or nobody wanted to go on)
+            party.close("");
+        }
         let hash = self.console.hash();
-        let pads = if self.greeting == 0 {
+        let pads = if over {
+            None
+        } else if self.greeting == 0 {
             party.shared(held, hash, back)
         } else {
             let tick = party::GREETING - self.greeting;

@@ -292,6 +292,8 @@ struct Meeting {
     options: [Option<Options>; 2],
     /// Where the host's music was started.
     music: Vec<f64>,
+    /// Nobody else plays: the other pad stays free.
+    alone: bool,
 }
 
 /// An engine with this pak for one of two players.
@@ -340,6 +342,9 @@ fn engine(path: std::ffi::OsString, seat: usize, meeting: Arc<Mutex<Meeting>>) {
                     m.ticks.resize(tick + 1, [None; 2]);
                 }
                 m.ticks[tick][seat] = Some((pad, hash));
+                if m.alone {
+                    m.ticks[tick][1 - seat] = Some((0, hash));
+                }
                 let [one, two] = m.ticks[tick];
                 let all = one.zip(two).map(|(one, two)| [one.0, two.0, 0, 0]);
                 tick += usize::from(all.is_some());
@@ -838,6 +843,87 @@ fn options_stay() {
     next.party.as_mut().unwrap().setup.options = Some(set);
     next.begin().unwrap();
     assert_eq!((next.mode(), next.console.options()), (mode::VERSUS, set));
+}
+
+/// A demonstration, and a stopped fight's own menu: its options are kept as well, and RESET ends a room's match.
+#[test]
+fn a_stopped_fight_has_a_menu() {
+    let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
+    engine(path, 0, Arc::new(Mutex::new(Meeting { alone: true, ..Default::default() })));
+    let mut g = Toshinden::open().unwrap();
+    let tick = |g: &mut Toshinden, held: u16| {
+        g.tick(&Input { pads: [held, 0, 0, 0], ..Default::default() }).unwrap();
+    };
+    let press = |g: &mut Toshinden, held: u16| {
+        (0..4).for_each(|_| tick(g, held));
+        (0..40).for_each(|_| tick(g, 0));
+    };
+    let [_, _, cross, _] = button::ATTACKS;
+    let fight = |g: &mut Toshinden| {
+        for _ in 0..60 {
+            if g.mode() & mode::FIGHT != 0 {
+                break;
+            }
+            press(g, cross);
+        }
+        (0..400).for_each(|_| tick(g, 0));
+        press(g, button::START);
+        assert_eq!(g.console.cpu().u16(mode::PAUSED), 1, "{:x}", g.mode());
+    };
+    press(&mut g, button::START);
+    // a demonstration's music ends with it: the drive reads the title
+    for _ in 0..1500 {
+        if g.console.tune().is_some() {
+            break;
+        }
+        tick(&mut g, 0);
+    }
+    (0..60).for_each(|_| tick(&mut g, 0));
+    assert!(g.console.tune().is_some() && !g.at_title());
+    press(&mut g, button::START);
+    (0..200).for_each(|_| tick(&mut g, 0));
+    assert!(g.console.tune().is_none() && g.at_title());
+    g.console.choose_line(0);
+    fight(&mut g);
+    let plain = g.console.options();
+    press(&mut g, button::DOWN);
+    press(&mut g, button::START);
+    press(&mut g, button::RIGHT);
+    let set = g.console.options();
+    assert!(plain != set && g.options == Some(set), "{set:?}");
+    press(&mut g, button::START);
+    // RESET, YES
+    let reset = [button::DOWN, button::DOWN, button::START, button::DOWN, button::START];
+    reset.into_iter().for_each(|b| press(&mut g, b));
+    for _ in 0..1200 {
+        if g.at_title() {
+            break;
+        }
+        tick(&mut g, 0);
+    }
+    tick(&mut g, 0);
+    assert!(g.at_title() && g.console.options() == set, "{:x}", g.mode());
+
+    let mut party = Party::new(true, true);
+    party.meet();
+    g.party = Some(party);
+    g.begin().unwrap();
+    // (the second player's choice runs out of time)
+    for _ in 0..3000 {
+        if g.mode() & mode::FIGHT != 0 {
+            break;
+        }
+        press(&mut g, cross);
+    }
+    fight(&mut g);
+    reset.into_iter().for_each(|b| press(&mut g, b));
+    for _ in 0..1200 {
+        if g.party.as_ref().is_some_and(|p| p.phase == Phase::Setup) {
+            break;
+        }
+        tick(&mut g, 0);
+    }
+    assert_eq!((g.mode(), g.party.as_ref().map(|p| p.phase)), (mode::OPTIONS, Some(Phase::Setup)));
 }
 
 /// Every fighter's ending and the credits can be seen from the title, and lead back to their page.
