@@ -504,6 +504,11 @@ impl Console {
     pub fn cpu(&self) -> &Cpu {
         &self.cpu
     }
+    /// Puts something into the program's memory, as a test needs it.
+    #[cfg(test)]
+    pub fn poke(&mut self, at: u32, v: u8) {
+        self.cpu.set_u8(at, v);
+    }
     pub fn gpu(&self) -> &Gpu {
         &self.machine.gpu
     }

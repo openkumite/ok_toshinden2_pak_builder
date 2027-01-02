@@ -14,6 +14,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod original;
+mod rules;
+mod screen;
+
 const BASE: u32 = 0x8001_0000;
 
 /// A program of these instructions, which the hook after them ends.

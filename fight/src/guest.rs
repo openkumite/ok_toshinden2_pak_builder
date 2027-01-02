@@ -9,7 +9,7 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
 use ok_pak_common::{
     input::Pad,
     rig::Rig,
-    versus::{Attack, Contact, Grab, Impulse, Level, Phase, Sweep, View},
+    versus::{Attack, Contact, Grab, Impulse, Level, Phase, Sweep, View, body_overlap},
 };
 use std::{collections::VecDeque, sync::Arc};
 
@@ -38,6 +38,7 @@ const BREAK: u32 = 12;
 /// From how far on the far blows are used, and within which one reaches to throw.
 const FAR: f32 = 1.05;
 const REACH: f32 = 1.25;
+const BROAD: f32 = 2.;
 /// Ticks in which one motion goes over into the next.
 const FADE: u32 = 6;
 /// How long nothing thrown hits after something did.
@@ -660,13 +661,19 @@ impl Guest {
                 } else if dir < 4 {
                     self.stay(Crouch, CROUCH);
                 } else if ahead != 0 {
-                    self.stay(Walk(ahead), if ahead > 0 { AHEAD } else { BACK });
+                    let clip = if ahead > 0 { AHEAD } else { BACK };
+                    self.stay(Walk(ahead), clip);
+                    if ended && self.round().is_none() && self.clip == clip && self.frame > 0. {
+                        // (Gaia's way back does not go round by itself)
+                        self.start(Walk(ahead), clip);
+                    }
                 } else {
                     self.stay(Stand, STAND);
                 }
             }
             Dash(way) => {
-                let on = way > 0 && ahead > 0 && self.age < 120;
+                // (Uranus's is a single leap)
+                let on = way > 0 && ahead > 0 && self.age < 120 && !(ended && self.round().is_none());
                 if dir > 6 {
                     self.start(Jump, JUMP + if way > 0 { 1 } else { 2 });
                     self.flight = Some((self.clip, 0.));
@@ -1087,8 +1094,15 @@ impl Guest {
     pub fn grab(&self, other: &View) -> Option<Grab> {
         self.wants?;
         let at = other.hurt.first()?.to;
-        let near = self.neutral() && flat(other.position - self.at).length() < REACH;
-        near.then(|| Grab {
+        let way = flat(other.position - self.at);
+        // (two as broad as Chaos touch before they are as near as others)
+        let touch = || {
+            let mut mine = self.body();
+            mine.iter_mut().for_each(|b| b.radius += 0.15);
+            body_overlap(&mine, &other.hurt, way.normalize_or(self.face)) > 0.
+        };
+        let near = way.length() < REACH || way.length() < BROAD && touch();
+        (self.neutral() && near).then(|| Grab {
             name: "toshinden2_throw".into(),
             low: false,
             volumes: vec![Sweep { from: at, to: at, radius: 0.3 }],
