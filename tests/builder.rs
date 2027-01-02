@@ -29,7 +29,7 @@ fn advertises_one_disc_and_embeds_the_sdk_game() {
     let [disc] = game.inputs else { panic!("one disc") };
     assert_eq!((game.id, disc.id, disc.required, disc.kind), ("toshinden2", "toshinden2", true, InputKind::Image));
     assert_eq!(game.version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(game.data, 4);
+    assert_eq!(game.data, 5);
     assert_eq!(disc.optional.iter().map(|p| p.id).collect::<Vec<_>>(), ["fights", "music", "endings", "movies"]);
     assert_eq!(
         i64::from(toshinden2_pak::FORMAT),

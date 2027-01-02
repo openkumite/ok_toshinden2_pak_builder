@@ -59,6 +59,12 @@ pub mod pad {
     pub const SQUARE: u16 = 1 << 15;
 }
 
+/// The program's modes of the endings.
+mod ending {
+    pub const LOADS: u16 = 0x2900;
+    pub const PLAYS: u16 = 0x6920;
+    pub const CREDITS: u16 = 0x6800;
+}
 mod at {
     pub const INTERRUPTS: u32 = 0x8015_6a78;
     /// Plays an effect: its number, its voice.
@@ -488,6 +494,21 @@ impl Console {
     }
     pub fn choose_line(&mut self, line: u8) {
         self.cpu.set_u8(page::CURSOR, line);
+    }
+    /// From the title to a fighter's ending, or to the credits.
+    pub fn open_ending(&mut self, who: Option<u8>) {
+        // (the winner is the first seat's)
+        if let Some(who) = who {
+            self.cpu.set_u8(at::GLOBALS + 0x177, who);
+        }
+        self.cpu.set_u16(at::GLOBALS + 0x2e, 0);
+        self.cpu.set_u32(at::GLOBALS + 0x10, 0);
+        self.cpu.set_u16(at::GLOBALS + 0xe, if who.is_some() { ending::LOADS } else { ending::CREDITS });
+    }
+    /// Whether that goes on. (Some endings lead to the credits, others to one more fight.)
+    pub fn ending(&self, who: Option<u8>) -> bool {
+        let now = self.cpu.u16(at::GLOBALS + 0xe);
+        if who.is_some() { matches!(now, ending::LOADS | ending::PLAYS) } else { now == ending::CREDITS }
     }
     /// A page of ours in place of the options, or the options again.
     pub fn show(&mut self, page: Option<(&[page::Line], &[page::Box])>) {

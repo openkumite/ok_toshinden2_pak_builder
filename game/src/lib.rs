@@ -1,8 +1,10 @@
 //! Runs the disc's own program: its menus, fights, opponents, camera, drawing lists and sound driver are the original's.
 //! Only what it asked the console for is done here ([`console`]), and shown and played by the engine.
+mod arena;
 mod brawl;
 mod console;
 mod cpu;
+mod endings;
 mod gpu;
 mod hud;
 mod melee;
@@ -15,6 +17,7 @@ mod spu;
 use anyhow::{Context, Result, ensure};
 use brawl::Brawl;
 use console::{Console, Disc, Tune, pad};
+use endings::{Endings, Pick};
 use kumite_sdk::{self as sdk, Draw, Game, Input, Key, MusicFile, TouchButton, TouchPlace, button};
 use movie::Movie;
 use party::{News, Party, Phase, Rule};
@@ -161,6 +164,9 @@ const CHOICE: u32 = 15;
 
 mod mode {
     pub const AT: u32 = 0x1f80_000e;
+    /// How far a mode is, and where that is once the title's menu can be used.
+    pub const STEP: u32 = 0x1f80_0010;
+    pub const MENU: u16 = 2;
     pub const PAUSED: u32 = 0x1f80_0014;
     pub const TITLE: u16 = 0x50;
     pub const OPTIONS: u16 = 0x48;
@@ -191,6 +197,8 @@ struct Toshinden {
     party: Option<Party>,
     /// A match that is not the program's.
     brawl: Option<Brawl>,
+    /// The page of the endings, once the title's line for it was chosen.
+    endings: Option<Endings>,
 }
 impl Toshinden {
     fn open() -> Result<Self> {
@@ -221,6 +229,7 @@ impl Toshinden {
             all: sdk::preferences().unlock_all,
             party: None,
             brawl: None,
+            endings: None,
         })
     }
     fn mode(&self) -> u16 {
@@ -240,6 +249,19 @@ impl Toshinden {
         self.console = Console::new(&self.program, Box::new(Files::new(&self.data)), 0)?;
         self.open_title()
     }
+    /// Back to the title, at one of its lines.
+    fn leave_to(&mut self, line: u8) -> Result<()> {
+        self.reset()?;
+        // (the program begins at the first line once its title has come up)
+        for _ in 0..900 {
+            if self.mode() == mode::TITLE && self.console.cpu().u16(mode::STEP) == mode::MENU {
+                break;
+            }
+            self.console.beat([0; 2], &mut [])?;
+        }
+        self.console.choose_line(line);
+        Ok(())
+    }
     /// From the title to what one of its lines leads to, at once.
     fn open_line(&mut self, line: u8, to: u16) -> Result<()> {
         for beat in 0..900 {
@@ -258,7 +280,37 @@ impl Toshinden {
     fn open_party(&mut self, party: Party) -> Result<()> {
         self.party = Some(party);
         self.show_party();
-        self.open_line(page::LINE - 1, mode::OPTIONS)
+        self.open_line(page::SETTINGS, mode::OPTIONS)
+    }
+    fn open_endings(&mut self, endings: Endings) -> Result<()> {
+        let (lines, boxes) = endings.page();
+        self.endings = Some(endings);
+        self.console.show(Some((&lines, &boxes)));
+        self.open_line(page::SETTINGS, mode::OPTIONS)
+    }
+    /// A tick of the endings' page, or of what it shows.
+    fn endings(&mut self, held: u16, back: bool) -> Result<()> {
+        let Some(mut endings) = self.endings.take() else { return Ok(()) };
+        let pick = endings.tick(held, back);
+        if let Some(who) = endings.plays {
+            if pick == Pick::Leave || !self.console.ending(who) {
+                endings.stop();
+                self.reset()?;
+                return self.open_endings(endings);
+            }
+        } else if pick == Pick::Leave {
+            return self.leave_to(page::ENDINGS);
+        } else if let Pick::Play(who) = pick {
+            self.reset()?;
+            self.console.open_ending(who);
+            endings.plays = Some(who);
+        } else if pick == Pick::Moved {
+            self.console.effect(MOVE)?;
+            let (lines, boxes) = endings.page();
+            self.console.show(Some((&lines, &boxes)));
+        }
+        self.endings = Some(endings);
+        self.step([0; 2])
     }
     fn show_party(&mut self) {
         let page = self.party.as_ref().map(Party::page);
@@ -294,8 +346,7 @@ impl Toshinden {
             News::Begin => self.begin()?,
             News::Leave => {
                 self.party = None;
-                self.reset()?;
-                self.console.choose_line(page::LINE);
+                self.leave_to(page::PARTY)?;
             }
         }
         Ok(())
@@ -317,6 +368,9 @@ impl Toshinden {
         let back = input.keys.iter().any(|(_, k)| *k == Key::Back);
         if self.brawl.is_some() {
             return self.fray(input, back);
+        }
+        if self.endings.is_some() {
+            return self.endings(buttons(input.pads[0]), back);
         }
         let online = self.party.as_ref().is_some_and(|p| p.phase == Phase::Match);
         if self.party.is_some() && !online {
@@ -349,8 +403,14 @@ impl Toshinden {
         if self.held {
             pads = [0; 2];
         }
-        if self.mode() == mode::TITLE && self.console.line() == page::LINE && pads[0] & (pad::CROSS | pad::START) != 0 {
+        if self.mode() == mode::TITLE
+            && matches!(self.console.line(), page::PARTY | page::ENDINGS)
+            && pads[0] & (pad::CROSS | pad::START) != 0
+        {
             self.console.effect(CHOICE)?;
+            if self.console.line() == page::ENDINGS {
+                return self.open_endings(Endings::new());
+            }
             return self.open_party(Party::new(self.all, !self.data.fighters.is_empty()));
         }
         self.step(pads)?;

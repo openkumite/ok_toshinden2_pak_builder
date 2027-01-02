@@ -1,4 +1,4 @@
-//! What is ours in the program's own menus: one more line on the title, and pages in place of its options. The program
+//! What is ours in the program's own menus: two more lines on the title, and pages in place of its options. The program
 //! draws them itself, with its letters, by a few instructions of ours in the memory the system leaves free.
 use crate::cpu::Cpu;
 
@@ -18,8 +18,10 @@ pub enum Color {
 /// A filled box: its place, its size and its color.
 pub type Box = ([u16; 4], [u8; 3]);
 
-/// The title's line that is ours, after the original's 0 to 4.
-pub const LINE: u8 = 5;
+/// The title's lines: the original's last, and ours after it.
+pub const SETTINGS: u8 = 4;
+pub const PARTY: u8 = 5;
+pub const ENDINGS: u8 = 6;
 /// The title's line that is chosen.
 pub const CURSOR: u32 = 0x1f80_0017;
 
@@ -28,7 +30,7 @@ const TITLE: u32 = 0x8000_a000;
 const OPTIONS: u32 = 0x8000_a080;
 const SHOWN: u32 = 0x8000_a200;
 const COLOR: u32 = 0x8000_a204;
-const NAME: u32 = 0x8000_a208;
+const NAMES: [u32; 2] = [0x8000_a210, 0x8000_a220];
 const LINES: u32 = 0x8000_a300;
 const BOXES: u32 = 0x8000_a700;
 const LETTERS: u32 = 0x8000_a900;
@@ -86,22 +88,23 @@ const fn skip_if_zero(a: u32, n: u32) -> u32 {
 /// Puts our instructions into the program.
 pub fn install(cpu: &mut Cpu) {
     // after the title's last line: ours, as that one (x in fp, y from s3)
-    let title = [
-        load(A0, 8, S1),
-        load(A1, 0, S1),
-        high(A2, NAME),
-        add(A2, A2, NAME),
-        add(A3, FP, 0),
-        add(V0, S3, 5 * 11),
-        store(V0, 0x10, SP),
-        high(V0, COLOR),
-        load(V0, COLOR, V0),
-        call(WRITE),
-        store(V0, 0x14, SP),
-        imm(0x24, V1, S1, 0x17),
-        jump(0x8015_8890),
-        0,
-    ];
+    let line = |name: u32, color: u32, n: u8| {
+        [
+            load(A0, 8, S1),
+            load(A1, 0, S1),
+            high(A2, name),
+            add(A2, A2, name),
+            add(A3, FP, 0),
+            add(V0, S3, u32::from(n) * 11),
+            store(V0, 0x10, SP),
+            high(V0, color),
+            load(V0, color, V0),
+            call(WRITE),
+            store(V0, 0x14, SP),
+        ]
+    };
+    let ours = [line(NAMES[0], COLOR, PARTY), line(NAMES[1], COLOR + 4, ENDINGS)].concat();
+    let title = [&ours[..], &[imm(0x24, V1, S1, 0x17), jump(0x8015_8890), 0]].concat();
     // in place of the options' texts: a page, if one is shown
     let options = [
         high(V0, SHOWN),
@@ -165,13 +168,15 @@ pub fn install(cpu: &mut Cpu) {
         cpu.set_u32(at + 4, 0);
     }
     // the title's last line is ours: from it to the first, from the first to it, and the frame around it
-    cpu.set_u32(0x8015_a284, imm(0xd, V0, ZERO, LINE.into()));
-    cpu.set_u32(0x8015_a30c, imm(0xd, V0, ZERO, LINE.into()));
-    cpu.set_u32(0x8015_8890, imm(0xb, V0, V1, u32::from(LINE) + 1));
-    // (the lines about rights make room for it)
-    cpu.set_u16(0x8019_a09a, 192 + 12);
-    text(cpu, NAME, "MULTIPLAYER");
-    cpu.set_u32(COLOR, Color::Plain as u32);
+    cpu.set_u32(0x8015_a284, imm(0xd, V0, ZERO, ENDINGS.into()));
+    cpu.set_u32(0x8015_a30c, imm(0xd, V0, ZERO, ENDINGS.into()));
+    cpu.set_u32(0x8015_8890, imm(0xb, V0, V1, u32::from(ENDINGS) + 1));
+    // (the lines about rights make room for them)
+    cpu.set_u16(0x8019_a09a, 192 + 18);
+    for (at, name) in NAMES.into_iter().zip(["MULTIPLAYER", "  ENDINGS"]) {
+        text(cpu, at, name);
+    }
+    color(cpu);
 }
 
 fn text(cpu: &mut Cpu, at: u32, text: &str) -> u32 {
@@ -180,10 +185,12 @@ fn text(cpu: &mut Cpu, at: u32, text: &str) -> u32 {
     end + 1
 }
 
-/// Our line of the title has the chosen one's color when it is that.
+/// Our lines of the title have the chosen one's color when they are that.
 pub fn color(cpu: &mut Cpu) {
-    let chosen = cpu.u8(CURSOR) == LINE;
-    cpu.set_u32(COLOR, if chosen { Color::Chosen } else { Color::Plain } as u32);
+    for (at, line) in [(COLOR, PARTY), (COLOR + 4, ENDINGS)] {
+        let chosen = cpu.u8(CURSOR) == line;
+        cpu.set_u32(at, if chosen { Color::Chosen } else { Color::Plain } as u32);
+    }
 }
 
 /// The options show this page from now on, or themselves again.

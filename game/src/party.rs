@@ -7,7 +7,7 @@ use crate::{
 use kumite_sdk::{self as sdk, Input, Key, Room};
 use serde::{Deserialize, Serialize};
 
-const CONFIRM: u16 = pad::START | pad::CROSS | pad::SQUARE;
+pub const CONFIRM: u16 = pad::START | pad::CROSS | pad::SQUARE;
 const SAVE: &str = "multiplayer";
 /// Ticks in which a second press of Back leaves a room.
 const LEAVE: u8 = 150;
@@ -93,7 +93,7 @@ impl Setup {
 }
 
 /// By whose they are.
-const ARENAS: [&str; 16] = [
+pub const ARENAS: [&str; 16] = [
     "ANY",
     "EIJI",
     "KAYIN",
@@ -150,7 +150,7 @@ pub struct Party {
     leaving: u8,
 }
 
-fn cycle(i: usize, by: isize, count: usize) -> usize {
+pub fn cycle(i: usize, by: isize, count: usize) -> usize {
     (i as isize + by).rem_euclid(count as isize) as usize
 }
 

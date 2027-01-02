@@ -1,5 +1,6 @@
 //! The 3D picture of a fight of up to four: an arena of the disc, the fighters, what they throw, and the camera.
 use crate::{
+    arena::{Arena, BRIGHT, Lights},
     hud::{Hud, MARKS, Tim, paste},
     melee::{MOST, Melee, Phase},
     read,
@@ -15,6 +16,8 @@ use ok_toshinden2_fight::{
 const WALLS: u32 = 1;
 const SKY: u32 = 2;
 const EFFECTS: u32 = 3;
+/// The tiles of the arena that move.
+const TILES: u32 = 4;
 const CLOTH: u32 = 10;
 const ARENA: u32 = 100;
 const MIST: u32 = 90;
@@ -22,7 +25,7 @@ const BODIES: u32 = 1000;
 /// The sides of an arena's and its sky's pieces.
 const PIECE: f32 = 6.;
 const SKIES: f32 = 40.;
-/// Where the light comes from.
+/// Where the shadows fall from.
 const LIGHT: [f32; 3] = [-0.35, 0.84, 0.42];
 /// Up and down, in radians.
 const FOV: f32 = 0.64;
@@ -47,11 +50,43 @@ fn vertex(p: &Point, pos: Vec3, normal: Vec3, material: [f32; 4]) -> Vertex {
     Vertex { pos: pos.into(), uv: p.uv, color: [r, g, b, a], material, normal: [normal.x, normal.y, normal.z, 0.] }
 }
 
+/// Whether a point has no picture: the converter gives those the white corner of its image. Their light is not doubled.
+fn plain(uv: [f32; 2], p: &image::RgbaImage) -> bool {
+    uv[0] * (p.width() as f32) < 8. && uv[1] * (p.height() as f32) < 8.
+}
+/// A color under the lights.
+fn lit(color: [f32; 3], lights: &Lights, normal: [f32; 4]) -> [f32; 3] {
+    (Vec3::from(color) * lights.on(Vec3::new(normal[0], normal[1], normal[2])) * BRIGHT).into()
+}
+
 /// A part of a fighter: the points on their joints.
 struct Part {
     mesh: u32,
     points: Vec<(usize, Vec3, Vec3)>,
     posed: Vec<Vertex>,
+    /// The points' own colors, if the engine does not light it (what is seen through).
+    colors: Option<Vec<[f32; 3]>>,
+}
+/// A piece of the arena that does not stay as it is.
+struct Live {
+    mesh: u32,
+    points: Vec<Vertex>,
+    /// The points' own colors, if the arena's lights fall on them.
+    colors: Option<Vec<[f32; 3]>>,
+    /// Where the points are on the tile that moves, if they are on one.
+    tiles: Option<Vec<(usize, [f32; 2])>>,
+}
+impl Live {
+    fn light(&mut self, lights: &Lights) {
+        for (p, own) in self.points.iter_mut().zip(self.colors.iter().flatten()) {
+            [p.color[0], p.color[1], p.color[2]] = lit(*own, lights, p.normal);
+        }
+    }
+    fn turn(&mut self, arena: &Arena) {
+        for (p, (tile, at)) in self.points.iter_mut().zip(self.tiles.iter().flatten()) {
+            p.uv = arena.now(*tile, *at);
+        }
+    }
 }
 struct Body {
     parts: Vec<Part>,
@@ -60,6 +95,10 @@ struct Body {
 }
 
 pub struct Ring {
+    arena: Arena,
+    live: Vec<Live>,
+    /// The program's ticks that the arena has made.
+    ticks: u32,
     bodies: Vec<Body>,
     meshes: Vec<u32>,
     /// Where the camera looks and from how far, which follows the fighters not at once.
@@ -78,7 +117,7 @@ impl Drop for Ring {
         for id in self.meshes.iter().chain(self.bodies.iter().flat_map(|b| b.parts.iter().map(|p| &p.mesh))) {
             scene::mesh(*id, 0, Surface::Scenery, false, &[], &[]);
         }
-        for id in [WALLS, SKY, EFFECTS].into_iter().chain((0..MOST as u32).map(|i| CLOTH + i)) {
+        for id in [WALLS, SKY, EFFECTS, TILES].into_iter().chain((0..MOST as u32).map(|i| CLOTH + i)) {
             scene::material(id, [0; 2], Filter::Sharp, &[]);
         }
     }
@@ -148,9 +187,22 @@ fn lids(points: &mut Vec<Vertex>, faces: &mut Vec<u32>) {
 
 impl Ring {
     pub fn load(data: &Manifest, arena: usize, seats: &[(&Fighter, usize)]) -> Result<Self> {
-        let mut ring =
-            Self { bodies: vec![], meshes: vec![], seen: None, camera: None, size: [1.; 2], posed: None, tall: 0. };
-        ring.arena(data, arena)?;
+        let own = data.arenas.get(arena).context("no such arena")?;
+        let textures = ["F0", "F1"].map(|f| read(&format!("disc/{0}/{0}_{f}.TIM", own.id)));
+        let textures = textures.into_iter().collect::<Result<Vec<_>>>()?;
+        let mut ring = Self {
+            arena: Arena::new(&read("disc/SLUS_00.220")?, arena, &textures, &own.tiles)?,
+            live: vec![],
+            ticks: 0,
+            bodies: vec![],
+            meshes: vec![],
+            seen: None,
+            camera: None,
+            size: [1.; 2],
+            posed: None,
+            tall: 0.,
+        };
+        ring.walls(data, arena)?;
         // the bursts of two colors first
         let bursts = Tim::read("EFFECT0.TIM")?;
         let mut all = vec![];
@@ -199,13 +251,16 @@ impl Ring {
         ring.meshes.push(MIST);
         Ok(ring)
     }
-    fn arena(&mut self, data: &Manifest, which: usize) -> Result<()> {
+    fn walls(&mut self, data: &Manifest, which: usize) -> Result<()> {
         let arena = data.arenas.get(which).context("no such arena")?;
         let model = Model::read(&read(&arena.file)?)?;
         let walls = png(&read(&arena.texture)?)?;
         let sky = png(model.sky.as_ref().context("an arena without a sky")?)?;
         paint(WALLS, Filter::Smooth, &walls)?;
         paint(SKY, Filter::Smooth, &sky)?;
+        if let Some(p) = self.arena.picture() {
+            paint(TILES, Filter::Smooth, p)?;
+        }
         let mut groups: Vec<_> = model.groups.iter().collect();
         // (what is seen through goes over the rest)
         groups.sort_by_key(|g| matches!(g.blend, Blend::Half | Blend::Add));
@@ -226,21 +281,77 @@ impl Ring {
                 Blend::Solid | Blend::Backdrop => Surface::Scenery,
             };
             let (paint, picture, piece) = if far { (SKY, &sky, SKIES) } else { (WALLS, &walls, PIECE) };
+            // where the points are in the picture of what moves
+            let mut moved = vec![None; points.len()];
+            for t in faces.as_chunks::<3>().0.iter().filter(|_| !far) {
+                let t = t.map(|i| i as usize);
+                if let Some((tile, at)) = self.arena.moved(t.map(|i| points[i].uv), [walls.width(), walls.height()]) {
+                    t.into_iter().zip(at).for_each(|(i, at)| moved[i] = Some((tile, at)));
+                }
+            }
+            let shone = |i: usize| g.points.get(i).is_some_and(|p| p.lit);
             // what is seen through stays whole, in its order
             let key = |t: [usize; 3]| {
                 let p = t.map(|i| Vec3::from(points[i].pos));
                 let at = (p[0] + p[1] + p[2]) / 3. / piece;
-                (!clear).then(|| (solid(picture, t.map(|i| points[i].uv)), at.x.floor() as i32, at.z.floor() as i32))
+                let moves = t.iter().all(|i| moved[*i].is_some());
+                let full = || match (t.map(|i| moved[i]), self.arena.picture()) {
+                    ([Some((tile, a)), Some((_, b)), Some((_, c))], Some(p)) => {
+                        self.arena.looks(tile, [a, b, c]).all(|uv| solid(p, uv))
+                    }
+                    _ => solid(picture, t.map(|i| points[i].uv)),
+                };
+                let place = (!clear).then(|| (full(), at.x.floor() as i32, at.z.floor() as i32));
+                (moves, shone(t[0]), place)
             };
-            for Piece { key, points: own, faces } in pieces(&faces, key) {
-                let mut own: Vec<_> = own.iter().map(|i| points[*i]).collect();
-                if key.is_some_and(|k| k.0) {
+            for Piece { key: (tiles, shone, place), points: of, faces } in pieces(&faces, key) {
+                let mut own: Vec<_> = of.iter().map(|i| points[*i]).collect();
+                if place.is_some_and(|p| p.0) {
                     own.iter_mut().for_each(|p| p.material[2] = 1.);
                 }
+                let colors = shone.then(|| {
+                    let half = |p: &Vertex| if plain(p.uv, &walls) { 1. / BRIGHT } else { 1. };
+                    own.iter().map(|p| [0, 1, 2].map(|k| p.color[k] * half(p))).collect()
+                });
+                let tiles = tiles.then(|| of.iter().filter_map(|i| moved[*i]).collect::<Vec<_>>());
                 let id = ARENA + self.meshes.len() as u32;
                 ensure!(id < BODIES, "An arena of too many pieces");
-                ensure!(scene::mesh(id, paint, surface, false, &own, &faces), "An arena's mesh was refused");
+                if tiles.is_some() || shone {
+                    let paint = if tiles.is_some() { TILES } else { paint };
+                    let mut live = Live { mesh: id, points: own, colors, tiles };
+                    live.light(&self.arena.walls);
+                    live.turn(&self.arena);
+                    ensure!(scene::mesh(id, paint, surface, true, &live.points, &faces), "An arena's mesh was refused");
+                    self.live.push(live);
+                } else {
+                    ensure!(scene::mesh(id, paint, surface, false, &own, &faces), "An arena's mesh was refused");
+                }
                 self.meshes.push(id);
+            }
+        }
+        Ok(())
+    }
+    /// The arena goes on.
+    fn live(&mut self, m: &Melee) -> Result<()> {
+        let now = m.ticks / 2;
+        // (a room that catches up does not show what was between)
+        self.ticks = self.ticks.max(now.saturating_sub(4));
+        let (mut tiles, before) = (false, self.arena.walls);
+        while self.ticks < now {
+            self.ticks += 1;
+            tiles |= self.arena.tick(m.round.max(1))?;
+        }
+        let lights = self.arena.walls;
+        for live in &mut self.live {
+            let (lit, turned) = (lights != before && live.colors.is_some(), tiles && live.tiles.is_some());
+            if lit {
+                live.light(&lights);
+            }
+            if turned {
+                live.turn(&self.arena);
+            }
+            if lit || turned {
+                ensure!(scene::mesh_move(live.mesh, &live.points), "An arena cannot change");
             }
         }
         Ok(())
@@ -259,6 +370,10 @@ impl Ring {
             for Piece { key: solid, points: own, faces } in pieces(&g.faces, key) {
                 let own: Vec<_> = own.iter().map(|i| &g.points[*i]).collect();
                 let mut posed: Vec<_> = own.iter().map(|p| vertex(p, p.pos, p.normal, material)).collect();
+                posed.iter_mut().filter(|p| plain(p.uv, cloth)).for_each(|p| {
+                    [0, 1, 2].into_iter().for_each(|k| p.color[k] /= BRIGHT);
+                });
+                let colors = (!whole).then(|| posed.iter().map(|p| [p.color[0], p.color[1], p.color[2]]).collect());
                 if solid {
                     posed.iter_mut().for_each(|p| p.material[2] = 1.);
                 }
@@ -276,7 +391,7 @@ impl Ring {
                     scene::mesh(mesh, CLOTH + seat as u32, surface, true, &posed, &faces),
                     "A fighter's mesh was refused"
                 );
-                parts.push(Part { mesh, points: points.collect(), posed });
+                parts.push(Part { mesh, points: points.collect(), posed, colors });
             }
         }
         Ok(parts)
@@ -284,6 +399,7 @@ impl Ring {
 
     pub fn draw(&mut self, m: &Melee, size: [f32; 2]) -> Result<()> {
         self.size = size;
+        self.live(m)?;
         // (while it is paused all stand as they did)
         let still = self.posed.replace(m.ticks) == Some(m.ticks);
         let mut shown = vec![];
@@ -309,6 +425,9 @@ impl Ring {
                     let n = m.transform_vector3(*normal).normalize_or(Vec3::Y);
                     (v.normal[0], v.normal[1], v.normal[2]) = (n.x, n.y, n.z);
                 }
+                for (v, own) in part.posed.iter_mut().zip(part.colors.iter().flatten()) {
+                    [v.color[0], v.color[1], v.color[2]] = lit(*own, &self.arena.fighters, v.normal);
+                }
                 ensure!(scene::mesh_move(part.mesh, &part.posed), "A fighter cannot move");
             }
         }
@@ -316,9 +435,13 @@ impl Ring {
         let mut scene = Scene::new(eye.into(), target.into(), FOV);
         scene.tick = m.ticks;
         scene.background = Some([0; 3]);
-        scene.ambient = [0.72, 0.72, 0.75];
-        scene.lights[0] = Light { toward: LIGHT, color: [0.5, 0.47, 0.43] };
-        scene.lights[1] = Light { toward: [0.5, 0.4, -0.75], color: [0.2, 0.24, 0.34] };
+        // (a color of the surroundings would fall on the arena too, which has its own)
+        let Lights { ambient, lights } = self.arena.fighters;
+        scene.ambient = [ambient.element_sum() / 3. * BRIGHT; 3];
+        // (the engine's first is the one that the shadow stops: here the second, which is the weaker)
+        for (to, (toward, color)) in scene.lights.iter_mut().zip([lights[1], lights[0], lights[2]]) {
+            *to = Light { toward: toward.normalize_or(Vec3::Y).into(), color: (color * BRIGHT).into() };
+        }
         let at: Vec<_> = m.seats.iter().filter(|s| s.out.is_none()).map(|s| s.guest.position()).collect();
         if let (Some(a), Some(b)) = (at.iter().copied().reduce(Vec3::min), at.iter().copied().reduce(Vec3::max)) {
             scene.shadow =

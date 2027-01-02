@@ -138,6 +138,15 @@ impl Cpu {
         self.gte.set_control(i, v);
     }
 
+    /// One of the vector unit's three matrices, by its first register.
+    pub fn gte_matrix(&self, at: usize) -> [[i64; 3]; 3] {
+        self.gte.matrix(at)
+    }
+    /// The host runs this function instead.
+    pub fn hook(&mut self, function: u32) {
+        self.set_u32(function, HOOK);
+    }
+
     /// An interrupt: calls a function between two instructions of the program.
     pub fn interrupt(&mut self, host: &mut impl Host, pc: u32, args: [u32; 2]) -> Result<()> {
         let (r, hi, lo, at, next) = (self.r, self.hi, self.lo, self.pc, self.next);

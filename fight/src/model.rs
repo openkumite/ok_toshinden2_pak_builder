@@ -19,6 +19,8 @@ pub enum Blend {
 pub struct Point {
     pub pos: Vec3,
     pub normal: Vec3,
+    /// The lights fall on it: else its colour is all its light.
+    pub lit: bool,
     pub uv: [f32; 2],
     pub colour: [f32; 4],
     pub node: usize,
@@ -137,10 +139,17 @@ impl Model {
                 let mut uv = reader.read_tex_coords(0).context("no texture coordinates")?.into_f32();
                 let mut colour = reader.read_colors(0).map(|c| c.into_rgba_f32());
                 let mut normal = reader.read_normals();
+                let lit = normal.is_some();
+                // (no light reaches those, only what surrounds them)
+                let dim = extras.contains("\"psxAmbient\"");
                 for pos in reader.read_positions().context("no positions")? {
                     group.points.push(Point {
                         pos: pos.into(),
-                        normal: normal.as_mut().and_then(Iterator::next).unwrap_or([0., 1., 0.]).into(),
+                        normal: match normal.as_mut().and_then(Iterator::next) {
+                            Some(_) if dim => Vec3::ZERO,
+                            n => n.unwrap_or([0., 1., 0.]).into(),
+                        },
+                        lit,
                         uv: uv.next().context("too few texture coordinates")?,
                         colour: colour.as_mut().and_then(Iterator::next).unwrap_or([1.; 4]),
                         node: n.index(),

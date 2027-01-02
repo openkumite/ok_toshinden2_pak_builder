@@ -191,7 +191,9 @@ impl Brawl {
     }
     /// A tick. `sound`: of the program's menus. False: the match is over.
     pub fn tick(&mut self, pads: [u16; MOST], sound: &mut Option<u32>) -> Result<bool> {
-        let start = pads[0] & !std::mem::replace(&mut self.last, pads[0]) & pad::START != 0;
+        // any player can stop it, and go on
+        let held = pads.iter().take(self.setup.humans.into()).fold(0, |all, p| all | p);
+        let start = held & !std::mem::replace(&mut self.last, held) & pad::START != 0;
         // (in a room nobody can stop it)
         if let Stage::Fight(m, _) = &self.stage
             && self.seat.is_none()
