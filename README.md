@@ -40,7 +40,8 @@ out of the pak after the converter reads them, so they still require an intact d
 ## Controls
 
 The buttons are the original's, and **Options** in the game's menu changes what the shoulder buttons do.
-What is set there is kept for the next time. Matches in a room use the disc's own settings.
+What is set there is kept for the next time. In a room the host's settings count, and everybody
+keeps their own shoulder buttons in a match of two.
 
 | PlayStation | In a fight | Solo keyboard | Pad |
 | --- | --- | --- | --- |

@@ -16,7 +16,7 @@ mod spu;
 
 use anyhow::{Context, Result, ensure};
 use brawl::Brawl;
-use console::{Console, Disc, Options, Tune, pad};
+use console::{Console, Disc, LAYOUT, LAYOUTS, Options, Tune, pad};
 use endings::{Endings, Pick};
 use kumite_sdk::{self as sdk, Draw, Game, Input, Key, MusicFile, TouchButton, TouchPlace, button};
 use movie::Movie;
@@ -202,6 +202,8 @@ struct Toshinden {
     options: Option<Options>,
     /// Matches with others, once the title's line for them was chosen.
     party: Option<Party>,
+    /// A room's match of two begins: both tell what their shoulder buttons do, for so many ticks yet.
+    greeting: usize,
     /// A match that is not the program's.
     brawl: Option<Brawl>,
     /// The page of the endings, once the title's line for it was chosen.
@@ -236,6 +238,7 @@ impl Toshinden {
             all: sdk::preferences().unlock_all,
             options: sdk::saved(SAVE).and_then(|s| serde_json::from_slice(&s).ok()),
             party: None,
+            greeting: 0,
             brawl: None,
             endings: None,
         })
@@ -249,7 +252,7 @@ impl Toshinden {
     /// At the title the player's options are set again. Uranus, Master, Vermilion and Sho come up under the select
     /// screen's question mark too, as after the title's two secret codes.
     fn prepare(&mut self) -> Result<()> {
-        // (in a room every computer has the disc's own options)
+        // (in a room all have the host's)
         let room = self.party.as_ref().is_some_and(|p| p.online() && p.phase == Phase::Match);
         if self.mode() == mode::OPTIONS && self.party.is_none() && self.endings.is_none() {
             let now = self.console.options();
@@ -260,10 +263,9 @@ impl Toshinden {
             }
         }
         if self.at_title()
-            && !room
-            && let Some(options) = &self.options
+            && let Some(options) = if room { self.party.as_ref().and_then(|p| p.setup.options) } else { self.options }
         {
-            self.console.set_options(options)?;
+            self.console.set_options(&options)?;
         }
         // (in a room it is the host's to say)
         let all = self.party.as_ref().filter(|p| p.phase == Phase::Match).map_or(self.all, |p| p.setup.all);
@@ -305,7 +307,9 @@ impl Toshinden {
         Ok(())
     }
     /// The page of matches with others: a party that left its match, or a new one.
-    fn open_party(&mut self, party: Party) -> Result<()> {
+    fn open_party(&mut self, mut party: Party) -> Result<()> {
+        // (after a match they are still its host's)
+        (party.setup.all, party.setup.options) = (self.all, self.options);
         self.party = Some(party);
         self.show_party();
         self.open_line(page::SETTINGS, mode::OPTIONS)
@@ -357,6 +361,7 @@ impl Toshinden {
             // on this device it is just the original's own
             self.party = None;
         }
+        self.greeting = if self.party.is_some() { party::GREETING } else { 0 };
         self.open_line(2, mode::VERSUS)
     }
     /// What the others' page does with a tick; the program itself gets no buttons meanwhile.
@@ -476,7 +481,6 @@ impl Toshinden {
             return if self.brawl.as_ref().is_some_and(Brawl::choosing) { self.step([0; 2]) } else { Ok(()) };
         }
         self.tune = None;
-        sdk::duck(false);
         sdk::music_file(None);
         sdk::share_keyboard(false);
         self.brawl = None;
@@ -490,7 +494,26 @@ impl Toshinden {
     /// A tick of a match in a room.
     fn together(&mut self, held: u16, back: bool) -> Result<()> {
         let Some(party) = &mut self.party else { return Ok(()) };
-        let pads = party.shared(held, self.console.hash(), back);
+        let hash = self.console.hash();
+        let pads = if self.greeting == 0 {
+            party.shared(held, hash, back)
+        } else {
+            let tick = party::GREETING - self.greeting;
+            let now = self.console.options();
+            let own = self.options.as_ref().unwrap_or(&now);
+            let all = party.exchange(party::greet(&own[LAYOUTS..LAYOUTS + LAYOUT], tick), hash, back);
+            if let Some(all) = all {
+                let mut now = now;
+                for (seat, sent) in all.into_iter().enumerate().take(2) {
+                    let from = LAYOUTS + seat * LAYOUT + tick * 2;
+                    now[from..from + 2].copy_from_slice(&party::greeted(sent));
+                }
+                self.console.set_options(&now)?;
+                self.greeting -= 1;
+            }
+            // (nobody presses anything meanwhile)
+            all.map(|_| [0; 4])
+        };
         if party.phase != Phase::Match {
             let party = self.party.take();
             self.reset()?;

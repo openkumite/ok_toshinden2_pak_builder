@@ -286,8 +286,12 @@ struct Meeting {
     guest: bool,
     ticks: Vec<[Option<(u16, u32)>; 2]>,
     left: bool,
-    /// The options that were saved.
-    saved: Vec<u8>,
+    /// The options that each saved.
+    saved: [Vec<u8>; 2],
+    /// What both had in their match.
+    options: [Option<Options>; 2],
+    /// Where the host's music was started.
+    music: Vec<f64>,
 }
 
 /// An engine with this pak for one of two players.
@@ -308,10 +312,14 @@ fn engine(path: std::ffi::OsString, seat: usize, meeting: Arc<Mutex<Meeting>>) {
                 Some(all[at(from)..at(from + u64::from(len))].to_vec())
             }
             Call::Random => postcard::to_allocvec(&(seat as u64 + 77)).ok(),
-            Call::SaveRead(SAVE) if !m.saved.is_empty() => Some(m.saved.clone()),
+            Call::SaveRead(SAVE) if !m.saved[seat].is_empty() => Some(m.saved[seat].clone()),
             Call::SaveRead(_) => None,
+            Call::MusicFile(file) if seat == 0 => {
+                m.music.push(file.start);
+                Some(vec![])
+            }
             Call::SaveWrite { name: SAVE, data } => {
-                m.saved = data.into();
+                m.saved[seat] = data.into();
                 Some(vec![])
             }
             Call::RoomOpen { host, setup, .. } => {
@@ -358,7 +366,11 @@ fn two_of_four_meet_in_a_room() {
 }
 fn meet(rule: party::Rule, ticks: usize) {
     let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
-    let meeting = Arc::new(Mutex::new(Meeting::default()));
+    // each has their own options and shoulder buttons
+    let host: Options = [3, 6, 2, 3, 4, 1, 2, 1, 0, 0, 8, 7, 5, 4, 7, 7, 7, 7];
+    let guest: Options = [1, 1, 1, 1, 1, 0, 0, 2, 1, 1, 10, 9, 6, 5, 4, 4, 4, 4];
+    let saved = [host, guest].map(|o| serde_json::to_vec(&o).unwrap());
+    let meeting = Arc::new(Mutex::new(Meeting { saved, ..Default::default() }));
     let play = |seat: usize| {
         engine(path.clone(), seat, meeting.clone());
         let mut g = Toshinden::open().unwrap();
@@ -395,6 +407,9 @@ fn meet(rule: party::Rule, ticks: usize) {
                 }
             }
             tick(&mut g, held);
+            if g.greeting == 0 && g.party.as_ref().is_some_and(|p| p.phase == Phase::Match) {
+                meeting.lock().unwrap().options[seat] = Some(g.console.options());
+            }
             fought |= g.brawl.as_ref().and_then(brawl::Brawl::melee).is_some_and(|m| m.ticks > 300);
             if modes.last() != Some(&g.mode()) {
                 modes.push(g.mode());
@@ -427,6 +442,14 @@ fn meet(rule: party::Rule, ticks: usize) {
     assert!(both.len() >= ticks - 1);
     assert!(both.iter().any(|(a, b)| a.0 != b.0));
     assert_eq!(both.iter().position(|(a, b)| a.1 != b.1), None, "the same on both");
+    if original {
+        let mut match_of_both = host;
+        match_of_both[14..].copy_from_slice(&guest[10..14]);
+        assert_eq!(m.options, [Some(match_of_both); 2], "the host's rules and everybody's own buttons");
+    } else {
+        let starts = &m.music;
+        assert!(!starts.is_empty() && starts.iter().all(|s| *s < 0.1), "with each round: {starts:?}");
+    }
 }
 
 #[test]
@@ -446,7 +469,7 @@ fn reads_the_discs_pictures() {
 }
 
 fn setup(rule: party::Rule, fighters: u8, humans: u8, seed: u32) -> party::Setup {
-    party::Setup { rule, fighters, humans, arena: 0, seed, all: true }
+    party::Setup { rule, fighters, humans, arena: 0, seed, all: true, options: None }
 }
 
 #[test]
@@ -795,7 +818,7 @@ fn options_stay() {
     tick(&mut g, 0, &[(0, Key::Back)]);
     wait(&mut g);
     assert_eq!((g.mode(), g.console.options(), driver(&g)), (mode::TITLE, set, mono));
-    let saved = meeting.lock().unwrap().saved.clone();
+    let saved = meeting.lock().unwrap().saved[0].clone();
     assert_eq!(serde_json::from_slice::<Options>(&saved).unwrap(), set);
     let mut next = Toshinden::open().unwrap();
     press(&mut next, button::START);
@@ -805,13 +828,16 @@ fn options_stay() {
     next.options = Some([99; 18]);
     next.reset().unwrap();
     assert_eq!(next.console.options(), plain);
-    // in a room all have the same
+    // in a room all have the host's
     next.options = Some(set);
     let mut party = Party::new(true, true);
     party.meet();
     next.party = Some(party);
     next.begin().unwrap();
     assert_eq!((next.mode(), next.console.options()), (mode::VERSUS, plain));
+    next.party.as_mut().unwrap().setup.options = Some(set);
+    next.begin().unwrap();
+    assert_eq!((next.mode(), next.console.options()), (mode::VERSUS, set));
 }
 
 /// Every fighter's ending and the credits can be seen from the title, and lead back to their page.
