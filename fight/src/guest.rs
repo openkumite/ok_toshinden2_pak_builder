@@ -53,6 +53,8 @@ enum Act {
     /// 1 ahead, -1 back.
     Walk(i8),
     Dash(i8),
+    /// Around the other.
+    Side,
     Jump,
     Land,
     Strike,
@@ -292,6 +294,18 @@ impl Guest {
     }
     fn neutral(&self) -> bool {
         matches!(self.act, Stand | Crouch | Walk(_))
+    }
+    /// Of 10000.
+    pub fn health(&self) -> i32 {
+        self.health
+    }
+    /// On the floor after a fall.
+    pub fn lies(&self) -> bool {
+        self.health == 0 || self.act == Lie
+    }
+    /// How full the gauge for the great moves is, to 1.
+    pub fn power(&self) -> f32 {
+        self.power
     }
     /// They stand and may do as they please.
     pub fn free(&self) -> bool {
@@ -585,6 +599,17 @@ impl Guest {
             self.strike(clip, Some(slot));
         }
     }
+    /// Steps aside, to the left or to the right of where they look.
+    pub fn sidestep(&mut self, left: bool) {
+        let clip = SIDE[usize::from(left)];
+        if self.free() && self.wants.is_none() && self.has(clip) {
+            self.start(Side, clip);
+        }
+    }
+    /// A blow has them, or they are in the air: nothing holds them on the ground they stand on.
+    pub fn loose(&self) -> bool {
+        self.health == 0 || self.air() || matches!(self.act, Hurt | Fall | Lie)
+    }
     fn strike(&mut self, clip: usize, slot: Option<usize>) {
         if self.act == Jump {
             self.flight = Some((self.clip, self.frame));
@@ -646,6 +671,15 @@ impl Guest {
                     self.start(Jump, JUMP + if way > 0 { 1 } else { 2 });
                     self.flight = Some((self.clip, 0.));
                 } else if (way > 0 && !on && self.age > 10) || (way < 0 && ended) {
+                    self.start(Stand, STAND);
+                }
+            }
+            Side => {
+                // (always around the other)
+                let to = flat(self.foe - self.at).normalize_or(self.face);
+                let off = -self.face.xz().perp_dot(to.xz()).atan2(self.face.dot(to));
+                self.face = Quat::from_rotation_y(off.clamp(-0.12, 0.12)) * self.face;
+                if ended {
                     self.start(Stand, STAND);
                 }
             }

@@ -1,15 +1,23 @@
 //! Runs the disc's own program: its menus, fights, opponents, camera, drawing lists and sound driver are the original's.
 //! Only what it asked the console for is done here ([`console`]), and shown and played by the engine.
+mod brawl;
 mod console;
 mod cpu;
 mod gpu;
+mod hud;
+mod melee;
 mod movie;
+mod page;
+mod party;
+mod ring;
 mod spu;
 
 use anyhow::{Context, Result, ensure};
+use brawl::Brawl;
 use console::{Console, Disc, Tune, pad};
 use kumite_sdk::{self as sdk, Draw, Game, Input, Key, MusicFile, TouchButton, TouchPlace, button};
 use movie::Movie;
+use party::{News, Party, Phase, Rule};
 use serde::Deserialize;
 
 fn read(file: &str) -> Result<Vec<u8>> {
@@ -40,6 +48,9 @@ struct Catalog {
     music: Vec<Audio>,
     endings: Vec<Audio>,
     movies: Vec<Film>,
+    /// Only for fights of more than two, which a pak can be without.
+    #[serde(default)]
+    fighters: Vec<serde::de::IgnoredAny>,
 }
 
 /// The converter's format this plays.
@@ -144,10 +155,16 @@ impl Rate {
     }
 }
 
+/// The sounds of the menus: the next line, and a choice.
+const MOVE: u32 = 7;
+const CHOICE: u32 = 15;
+
 mod mode {
     pub const AT: u32 = 0x1f80_000e;
     pub const PAUSED: u32 = 0x1f80_0014;
     pub const TITLE: u16 = 0x50;
+    pub const OPTIONS: u16 = 0x48;
+    pub const VERSUS: u16 = 0x130;
     pub const FIGHT: u16 = 0x4000;
 }
 
@@ -170,6 +187,10 @@ struct Toshinden {
     pause: u8,
     /// The player wants all fighters from the start.
     all: bool,
+    /// Matches with others, once the title's line for them was chosen.
+    party: Option<Party>,
+    /// A match that is not the program's.
+    brawl: Option<Brawl>,
 }
 impl Toshinden {
     fn open() -> Result<Self> {
@@ -198,6 +219,8 @@ impl Toshinden {
             held: false,
             pause: 0,
             all: sdk::preferences().unlock_all,
+            party: None,
+            brawl: None,
         })
     }
     fn mode(&self) -> u16 {
@@ -206,7 +229,9 @@ impl Toshinden {
     /// Uranus, Master, Vermilion and Sho come up under the select screen's question mark too, as after the title's two
     /// secret codes.
     fn unlock(&mut self) {
-        if self.all && self.mode() == mode::TITLE {
+        // (in a room it is the host's to say)
+        let all = self.party.as_ref().filter(|p| p.phase == Phase::Match).map_or(self.all, |p| p.setup.all);
+        if all && self.mode() == mode::TITLE {
             self.console.unlock();
         }
     }
@@ -214,6 +239,66 @@ impl Toshinden {
     fn reset(&mut self) -> Result<()> {
         self.console = Console::new(&self.program, Box::new(Files::new(&self.data)), 0)?;
         self.open_title()
+    }
+    /// From the title to what one of its lines leads to, at once.
+    fn open_line(&mut self, line: u8, to: u16) -> Result<()> {
+        for beat in 0..900 {
+            if self.mode() == to {
+                break;
+            }
+            if self.mode() == mode::TITLE {
+                self.console.choose_line(line);
+            }
+            self.console.beat([if beat % 16 < 4 { pad::CROSS } else { 0 }, 0], &mut [])?;
+        }
+        self.held = true;
+        Ok(())
+    }
+    /// The page of matches with others: a party that left its match, or a new one.
+    fn open_party(&mut self, party: Party) -> Result<()> {
+        self.party = Some(party);
+        self.show_party();
+        self.open_line(page::LINE - 1, mode::OPTIONS)
+    }
+    fn show_party(&mut self) {
+        let page = self.party.as_ref().map(Party::page);
+        self.console.show(page.as_ref().map(|(lines, boxes)| (&lines[..], &boxes[..])));
+    }
+    /// In a room every computer plays the same program from its start.
+    fn begin(&mut self) -> Result<()> {
+        let party = self.party.as_ref().map(|p| (p.setup, p.online(), p.seat));
+        if let Some((setup, online, seat)) = party.filter(|p| p.0.rule != Rule::Duel) {
+            self.brawl = Some(Brawl::open(setup, online.then_some(seat))?);
+            sdk::share_keyboard(!online && setup.humans > 1);
+            return Ok(());
+        }
+        self.reset()?;
+        if party.is_some_and(|p| !p.1) {
+            // on this device it is just the original's own
+            self.party = None;
+        }
+        self.open_line(2, mode::VERSUS)
+    }
+    /// What the others' page does with a tick; the program itself gets no buttons meanwhile.
+    fn party(&mut self, input: &Input) -> Result<()> {
+        let held = buttons(input.pads[0]);
+        let Some(party) = &mut self.party else { return Ok(()) };
+        let before = party.page();
+        match party.tick(held, input) {
+            News::None => {
+                if party.page() != before {
+                    self.console.effect(MOVE)?;
+                }
+                self.show_party();
+            }
+            News::Begin => self.begin()?,
+            News::Leave => {
+                self.party = None;
+                self.reset()?;
+                self.console.choose_line(page::LINE);
+            }
+        }
+        Ok(())
     }
     /// Through the opening at once.
     fn open_title(&mut self) -> Result<()> {
@@ -229,7 +314,19 @@ impl Toshinden {
         Ok(())
     }
     fn tick(&mut self, input: &Input) -> Result<()> {
-        if input.keys.iter().any(|(_, k)| *k == Key::Back) {
+        let back = input.keys.iter().any(|(_, k)| *k == Key::Back);
+        if self.brawl.is_some() {
+            return self.fray(input, back);
+        }
+        let online = self.party.as_ref().is_some_and(|p| p.phase == Phase::Match);
+        if self.party.is_some() && !online {
+            self.party(input)?;
+            return self.step([0; 2]);
+        }
+        if online {
+            return self.together(buttons(input.pads[0]), back);
+        }
+        if back {
             if matches!(self.mode() & !8, 0 | mode::TITLE) {
                 sdk::exit("");
                 return Ok(());
@@ -244,7 +341,6 @@ impl Toshinden {
             self.pause -= 1;
             pads[0] |= pad::START;
         }
-        let was = self.console.movie();
         // any button skips the logos and the movie
         self.held &= pads != [0; 2];
         if self.mode() & !8 == 0 && pads != [0; 2] && !self.held {
@@ -253,9 +349,86 @@ impl Toshinden {
         if self.held {
             pads = [0; 2];
         }
-        let (wanted, step) = (self.stream.wanted.min(9600), 44_100. / f64::from(self.stream.rate.max(1)));
+        if self.mode() == mode::TITLE && self.console.line() == page::LINE && pads[0] & (pad::CROSS | pad::START) != 0 {
+            self.console.effect(CHOICE)?;
+            return self.open_party(Party::new(self.all, !self.data.fighters.is_empty()));
+        }
+        self.step(pads)?;
+        // two on one keyboard
+        match self.mode() {
+            0x130 | 0x4220 => sdk::share_keyboard(true),
+            mode::TITLE | 0x110 | 0x120 | 0x4200 | 0x4210 => sdk::share_keyboard(false),
+            _ => {}
+        }
+        Ok(())
+    }
+    /// A tick of a match of up to four.
+    fn fray(&mut self, input: &Input, back: bool) -> Result<()> {
+        let (Some(party), Some(brawl)) = (&mut self.party, &mut self.brawl) else { return Ok(()) };
+        let mut on = true;
+        let pads = if party.online() {
+            let pads = party.shared(buttons(input.pads[0]), brawl.hash(), back);
+            on = party.phase == Phase::Match;
+            pads
+        } else {
+            on &= !back;
+            if input.blurred && !brawl.paused {
+                brawl.stop();
+            }
+            Some(input.pads.map(buttons))
+        };
+        if let Some(pads) = pads.filter(|_| on) {
+            let mut sound = None;
+            on = brawl.tick(pads, &mut sound)?;
+            if let Some(sound) = sound {
+                self.console.effect(sound)?;
+            }
+        }
+        if on {
+            return if self.brawl.as_ref().is_some_and(Brawl::choosing) { self.step([0; 2]) } else { Ok(()) };
+        }
+        self.tune = None;
+        sdk::duck(false);
+        sdk::music_file(None);
+        sdk::share_keyboard(false);
+        self.brawl = None;
+        let Some(mut party) = self.party.take() else { return Ok(()) };
+        if party.phase == Phase::Match {
+            party.close("");
+        }
+        self.reset()?;
+        self.open_party(party)
+    }
+    /// A tick of a match in a room.
+    fn together(&mut self, held: u16, back: bool) -> Result<()> {
+        let Some(party) = &mut self.party else { return Ok(()) };
+        let pads = party.shared(held, self.console.hash(), back);
+        if party.phase != Phase::Match {
+            let party = self.party.take();
+            self.reset()?;
+            return party.map_or(Ok(()), |p| self.open_party(p));
+        }
+        match pads {
+            Some([one, two, ..]) => self.step([one, two]),
+            // the sound goes on without the program
+            None => {
+                let (wanted, step) = self.wanted();
+                let mix = self.rate.turn(step, wanted, |_| Ok(()))?;
+                self.stream = sdk::stream(&mix);
+                Ok(())
+            }
+        }
+    }
+    /// How many frames of sound the engine wants, and how far apart they are in the console's.
+    fn wanted(&self) -> (usize, f64) {
+        (self.stream.wanted.min(9600) as usize, 44_100. / f64::from(self.stream.rate.max(1)))
+    }
+    /// A beat of the program.
+    fn step(&mut self, pads: [u16; 2]) -> Result<()> {
+        let was = self.console.movie();
+        let (wanted, step) = self.wanted();
         let console = &mut self.console;
-        let mix = self.rate.turn(step, wanted as usize, |sound| console.beat(pads, sound))?;
+        let mix = self.rate.turn(step, wanted, |sound| console.beat(pads, sound))?;
         self.stream = sdk::stream(&mix);
         // loading takes only the time the computer needs
         for _ in 0..600 {
@@ -265,12 +438,6 @@ impl Toshinden {
             self.console.beat(pads, &mut [])?;
         }
         self.unlock();
-        // two on one keyboard
-        match self.mode() {
-            0x130 | 0x4220 => sdk::share_keyboard(true),
-            mode::TITLE | 0x110 | 0x120 | 0x4200 | 0x4210 => sdk::share_keyboard(false),
-            _ => {}
-        }
         self.music(was);
         Ok(())
     }
@@ -309,9 +476,30 @@ impl Toshinden {
             play(&a.file, gain, self.console.tune_seconds());
         }
     }
+    fn banner(&self, size: [f32; 2], all: &mut Vec<Draw>) {
+        if let Some(text) = self.party.as_ref().filter(|p| p.phase == Phase::Match).and_then(Party::banner) {
+            let (wide, x, y) = (sdk::text_width(text, 20.) + 32., size[0] / 2., size[1] * 0.3);
+            all.push(Draw::Rect { at: [x - wide / 2., y - 20., wide, 40.], round: 8., color: [0, 0, 0, 200] });
+            all.push(Draw::Text {
+                text: text.into(),
+                at: [x, y],
+                size: 20.,
+                align: sdk::Align::Center,
+                row: sdk::Row::Middle,
+                mono: false,
+                color: [255; 4],
+            });
+        }
+    }
     fn draw(&mut self, size: [f32; 2]) -> Result<()> {
         let resized = size != self.size;
         self.size = size;
+        if let Some(brawl) = &mut self.brawl {
+            let mut all = brawl.draw(size)?;
+            self.banner(size, &mut all);
+            sdk::draw(all);
+            return Ok(());
+        }
         // 4:3 in the middle
         let (w, h) = (size[0].min(size[1] * 4. / 3.), size[1].min(size[0] * 0.75));
         let texture = if let (Some(beat), Some(movie)) = (self.console.movie(), &mut self.movie) {
@@ -334,10 +522,12 @@ impl Toshinden {
                 self.rows = rows(at, high, times(h, high, 4.).floor());
             }
             let (vertices, indices) = self.rows.clone();
-            sdk::draw(vec![
+            let mut all = vec![
                 Draw::Rect { at: [0., 0., size[0], size[1]], round: 0., color: [0, 0, 0, 255] },
                 Draw::Mesh { sheet: SCREEN, vertices, indices },
-            ]);
+            ];
+            self.banner(size, &mut all);
+            sdk::draw(all);
             return Ok(());
         };
         sdk::draw(vec![
