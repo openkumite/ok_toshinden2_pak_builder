@@ -286,6 +286,8 @@ struct Meeting {
     guest: bool,
     ticks: Vec<[Option<(u16, u32)>; 2]>,
     left: bool,
+    /// The options that were saved.
+    saved: Vec<u8>,
 }
 
 /// An engine with this pak for one of two players.
@@ -306,7 +308,12 @@ fn engine(path: std::ffi::OsString, seat: usize, meeting: Arc<Mutex<Meeting>>) {
                 Some(all[at(from)..at(from + u64::from(len))].to_vec())
             }
             Call::Random => postcard::to_allocvec(&(seat as u64 + 77)).ok(),
+            Call::SaveRead(SAVE) if !m.saved.is_empty() => Some(m.saved.clone()),
             Call::SaveRead(_) => None,
+            Call::SaveWrite { name: SAVE, data } => {
+                m.saved = data.into();
+                Some(vec![])
+            }
             Call::RoomOpen { host, setup, .. } => {
                 if host {
                     m.setup = Some(setup.into());
@@ -725,6 +732,86 @@ fn arenas_live() {
     let all: Vec<_> = (0..600).map(|_| (a.tick(1).unwrap(), a.walls.ambient.x).1).collect();
     assert!((calm.ambient.x - 384. / 4096.).abs() < 1e-6 && all.contains(&(1280. / 4096.)), "{calm:?}");
     assert!(a.fighters.lights[0].0.y < -0.99 && a.walls.lights[0].0.y > 0.99, "from below, and from above");
+}
+
+/// What was set on the options page stays when the program restarts, and is there the next time; not so in a room.
+#[test]
+fn options_stay() {
+    let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
+    let meeting = Arc::<Mutex<Meeting>>::default();
+    engine(path, 0, meeting.clone());
+    let mut g = Toshinden::open().unwrap();
+    let tick = |g: &mut Toshinden, held: u16, keys: &[(u8, Key)]| {
+        g.tick(&Input { pads: [held, 0, 0, 0], keys: keys.to_vec(), ..Default::default() }).unwrap();
+    };
+    let press =
+        |g: &mut Toshinden, held: u16| [held, held, held, held, 0, 0, 0, 0].iter().for_each(|&h| tick(g, h, &[]));
+    let wait = |g: &mut Toshinden| (0..300).for_each(|_| tick(g, 0, &[]));
+    let [_, _, cross, circle] = button::ATTACKS;
+    press(&mut g, button::START);
+    wait(&mut g);
+    let plain = g.console.options();
+    (0..3).for_each(|_| press(&mut g, button::UP));
+    assert_eq!((g.mode(), g.console.line()), (mode::TITLE, page::SETTINGS));
+    press(&mut g, cross);
+    wait(&mut g);
+    assert_eq!(g.mode(), mode::OPTIONS);
+    for _ in 0..12 {
+        (0..4).for_each(|_| tick(&mut g, button::RIGHT, &[]));
+        (0..12).for_each(|_| tick(&mut g, 0, &[]));
+        (0..4).for_each(|_| tick(&mut g, button::DOWN, &[]));
+        (0..12).for_each(|_| tick(&mut g, 0, &[]));
+    }
+    let set = g.console.options();
+    assert_eq!(plain.iter().zip(&set).filter(|(a, b)| a != b).count(), 12, "{plain:?} {set:?}");
+    let driver = |g: &Toshinden| (g.console.cpu().u32(0x801c_b494), g.console.cpu().u16(0x801e_b44c));
+    // (the page tells the sound driver at its exit)
+    press(&mut g, cross);
+    wait(&mut g);
+    let mono = driver(&g);
+    assert!(g.at_title() && g.mode() != mode::TITLE && mono == (1, 1), "{:x} {mono:?}", g.mode());
+    // by our pages, from the title as the options leave it, too; by the Back key, and the next time
+    let second = |g: &mut Toshinden, held: u16| {
+        [held, held, held, held, 0, 0].into_iter().for_each(|h| {
+            g.tick(&Input { pads: [0, h, 0, 0], ..Default::default() }).unwrap();
+        });
+    };
+    for line in [page::ENDINGS, page::PARTY] {
+        g.console.choose_line(line);
+        // (by the second pad, which the title takes too)
+        second(&mut g, cross);
+        assert_eq!(
+            (g.mode(), g.endings.is_some(), g.party.is_some()),
+            (mode::OPTIONS, line == page::ENDINGS, line == page::PARTY)
+        );
+        press(&mut g, circle);
+        wait(&mut g);
+        assert_eq!((g.mode(), g.console.options()), (mode::TITLE, set));
+    }
+    g.console.choose_line(0);
+    press(&mut g, cross);
+    wait(&mut g);
+    assert_eq!(g.mode(), 0x110, "the choice of a fighter");
+    tick(&mut g, 0, &[(0, Key::Back)]);
+    wait(&mut g);
+    assert_eq!((g.mode(), g.console.options(), driver(&g)), (mode::TITLE, set, mono));
+    let saved = meeting.lock().unwrap().saved.clone();
+    assert_eq!(serde_json::from_slice::<Options>(&saved).unwrap(), set);
+    let mut next = Toshinden::open().unwrap();
+    press(&mut next, button::START);
+    wait(&mut next);
+    assert_eq!((next.mode(), next.console.options(), driver(&next)), (mode::TITLE, set, mono));
+    // what a broken file says is not taken
+    next.options = Some([99; 18]);
+    next.reset().unwrap();
+    assert_eq!(next.console.options(), plain);
+    // in a room all have the same
+    next.options = Some(set);
+    let mut party = Party::new(true, true);
+    party.meet();
+    next.party = Some(party);
+    next.begin().unwrap();
+    assert_eq!((next.mode(), next.console.options()), (mode::VERSUS, plain));
 }
 
 /// Every fighter's ending and the credits can be seen from the title, and lead back to their page.
