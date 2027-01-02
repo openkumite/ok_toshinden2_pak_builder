@@ -14,6 +14,8 @@ use crate::console::pad;
 pub const MOST: usize = 4;
 /// Metres from the middle to each side of the ring.
 pub const EDGE: f32 = 7.76;
+/// Metres there are at least between the places two stand on.
+const ROOM: f32 = 0.35;
 /// Rounds to win, and those after which it is over in any case.
 pub const GOAL: u8 = 2;
 const LAST: u32 = 9;
@@ -379,7 +381,11 @@ impl Melee {
                 }
                 let way = flat(self.seats[j].guest.position() - self.seats[i].guest.position());
                 let way = way.normalize_or(Vec3::X);
-                let deep = body_overlap(&self.seats[i].guest.body(), &self.seats[j].guest.body(), way).min(0.12);
+                let (a, b) = (&self.seats[i].guest, &self.seats[j].guest);
+                // (who leans forward in a walk would else come to where the other stands, and past them)
+                let off = b.position() - a.position();
+                let root = if off.y.abs() < 1. { ROOM - flat(off).length() } else { 0. };
+                let deep = body_overlap(&a.body(), &b.body(), way).max(root).min(0.12);
                 if deep > 0. {
                     self.seats[i].guest.shift(way * deep * -0.5);
                     self.seats[j].guest.shift(way * deep * 0.5);

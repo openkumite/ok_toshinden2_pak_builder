@@ -115,7 +115,7 @@ nothing is saved, as on the console.
 - On macOS, put the OpenKumite executable at `out/openkumite` alongside `out/toshinden2.pak`. With a sibling
   OpenKumite checkout, run `sh macos/bundle.sh` to build a local app containing your game data.
 
-Run `sh check.sh` for formatting, Clippy and tests. Optional inputs enable full and compact disc conversions,
+Run `sh check.sh` for formatting, Clippy and tests ([what they play](TESTING.md)). Optional inputs enable full and compact disc conversions,
 pak verification, module checks, a run of the original program from its start into fights, and headless OpenKumite
 renders.
 

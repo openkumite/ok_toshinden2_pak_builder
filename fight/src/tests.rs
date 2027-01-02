@@ -1,5 +1,8 @@
 use super::*;
-use crate::Manifest;
+use crate::{
+    Manifest,
+    moves::{Class, DESPERATE},
+};
 use ok_pak_common::{
     rig::Joint,
     versus::{body_overlap, contacts},
@@ -15,7 +18,9 @@ fn step(g: &mut [Guest; 2], pads: [Pad; 2]) {
         g[h.attacker].connected(&h);
         g[1 - h.attacker].hit(&h, &seen[h.attacker]);
     }
-    let by = Vec3::X * body_overlap(&g[0].body(), &g[1].body(), Vec3::X) / 2.;
+    // (from the first to the other, as in a match)
+    let to = flat(g[1].at - g[0].at).normalize_or(Vec3::X);
+    let by = to * body_overlap(&g[0].body(), &g[1].body(), to) / 2.;
     g[0].shift(-by);
     g[1].shift(by);
 }
@@ -46,14 +51,192 @@ fn throws(g: &mut [Guest; 2], escape: bool, who: &str) -> View {
 #[test]
 fn everybody_fights() {
     let Some(root) = std::env::var_os("TOSHINDEN2_ASSETS") else { return };
-    let root = &std::path::PathBuf::from(root);
+    everybody(root.as_ref(), fights);
+}
+/// Every command, pressed on a pad as a player does, and from either side.
+#[test]
+fn everybody_obeys_the_pad() {
+    let Some(root) = std::env::var_os("TOSHINDEN2_ASSETS") else { return };
+    everybody(root.as_ref(), obeys);
+}
+fn everybody(root: &std::path::Path, run: fn(&std::path::Path, &Manifest, usize) -> Vec<String>) {
     let all: &Manifest = &serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(all.fighters.len(), 15);
     let bad: Vec<String> = std::thread::scope(|scope| {
-        let each: Vec<_> = (0..15).map(|n| scope.spawn(move || fights(root, all, n))).collect();
+        let each: Vec<_> = (0..15).map(|n| scope.spawn(move || run(root, all, n))).collect();
         each.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+/// A direction of the numbers' block, as it is for who looks to the right, or else to the left.
+fn way(dir: u8, right: bool) -> Pad {
+    let (ahead, back) = (matches!(dir, 3 | 6 | 9), matches!(dir, 1 | 4 | 7));
+    let (right, left) = if right { (ahead, back) } else { (back, ahead) };
+    Pad { left, right, up: dir > 6, down: dir < 4, ..pad(0) }
+}
+fn obeys(root: &std::path::Path, all: &Manifest, n: usize) -> Vec<String> {
+    let mut bad = vec![];
+    let id = all.fighters[n].id.as_str();
+    let file = std::fs::read(root.join(&all.fighters[n].file)).unwrap();
+    let data = Arc::new(Fighter::read(all, n, &file).unwrap());
+    let me = Guest::load(Arc::clone(&data));
+    for right in [true, false] {
+        // (the one who is told is the first; the other stands to their right, or to their left)
+        let far = |apart: f32| {
+            let mut g = [me.clone(), me.clone()];
+            place(&mut g, if right { apart } else { -apart });
+            (0..20).for_each(|_| step(&mut g, [pad(0); 2]));
+            g
+        };
+        let side = if right { "to the right" } else { "to the left" };
+        for m in &data.book.moves {
+            for (strong, pace) in [(false, 3), (true, 3), (false, 2), (true, 5)] {
+                let mut g = far(2.4);
+                match m.class {
+                    Class::Super => g[0].power = 1.,
+                    Class::Desperate => g[0].health = DESPERATE,
+                    Class::Special => {}
+                }
+                if m.air {
+                    // (a jump straight up, and the command in the air)
+                    (0..4).for_each(|_| step(&mut g, [way(8, right), pad(0)]));
+                    (0..60).find(|_| (step(&mut g, [pad(0); 2]), g[0].flight.is_some()).1);
+                }
+                for dir in m.way {
+                    (0..pace).for_each(|_| step(&mut g, [way(*dir, right), pad(0)]));
+                }
+                let button = 1 << (2 * u8::from(m.kick) + u8::from(strong));
+                let last = way(*m.way.last().unwrap(), right);
+                step(&mut g, [Pad { buttons: button, ..last }, pad(0)]);
+                let want = m.clips[usize::from(strong)];
+                if g[0].clip != want {
+                    bad.push(format!(
+                        "{id} {side}: {:?}{} at {pace} in the air {} is {} and not {want}",
+                        m.way,
+                        if m.kick { "K" } else { "W" },
+                        m.air,
+                        g[0].motion()
+                    ));
+                }
+                if m.class == Class::Super && g[0].power > 0. {
+                    bad.push(format!("{id}: {want} costs nothing"));
+                }
+            }
+        }
+        // the great ones only when they may
+        for m in data.book.moves.iter().filter(|m| m.class != Class::Special) {
+            let mut g = far(2.4);
+            for dir in m.way {
+                (0..3).for_each(|_| step(&mut g, [way(*dir, right), pad(0)]));
+            }
+            step(&mut g, [pad(1 << (2 * u8::from(m.kick))), pad(0)]);
+            if m.clips.contains(&g[0].clip) {
+                bad.push(format!("{id}: {} without what it needs", g[0].motion()));
+            }
+        }
+        // each button, near and far, standing and crouching
+        for (gap, far_off) in [(0.8, false), (3., true)] {
+            for button in 0..4 {
+                for low in [false, true] {
+                    let mut g = far(gap);
+                    (0..8).for_each(|_| step(&mut g, [way(if low { 2 } else { 5 }, right), pad(0)]));
+                    step(&mut g, [Pad { buttons: 1 << button, ..way(if low { 2 } else { 5 }, right) }, pad(0)]);
+                    // (two as broad as Chaos do not come near)
+                    let far_off = far_off || id == "CHAOS";
+                    let slot = 2 * button + usize::from(far_off) + if low { 8 } else { 0 };
+                    if data.book.blow(slot) != Some(g[0].clip) {
+                        bad.push(format!("{id} {side}: button {button} low {low} at {gap} is {}", g[0].motion()));
+                    }
+                }
+            }
+        }
+        // steps: to them, away, a dash each way, aside
+        let sign = if right { 1. } else { -1. };
+        let went = |g: &[Guest; 2], from: Vec3| (g[0].at - from).x * sign;
+        for (dir, tap, least) in [(6, false, 0.5), (4, false, 0.5), (6, true, 1.), (4, true, 0.5)] {
+            let mut g = far(9.);
+            let from = g[0].at;
+            if tap {
+                (0..3).for_each(|_| step(&mut g, [way(dir, right), pad(0)]));
+                (0..3).for_each(|_| step(&mut g, [pad(0); 2]));
+            }
+            // (as long as it is held they go on, and never stand still in a motion that is over)
+            let mut still = (g[0].at, 0, 0);
+            for _ in 0..240 {
+                step(&mut g, [way(dir, right), pad(0)]);
+                still = if g[0].at.distance(still.0) > 0.001 {
+                    (g[0].at, 0, still.2)
+                } else {
+                    (still.0, still.1 + 1, still.2.max(still.1 + 1))
+                };
+            }
+            if still.2 > 30 {
+                bad.push(format!("{id} {side}: {dir} twice {tap} stands still for {} ticks", still.2));
+            }
+            let went = went(&g, from) * if dir == 6 { 1. } else { -1. };
+            if went < least {
+                bad.push(format!("{id} {side}: {dir} twice {tap} goes {went} m in {}", g[0].motion()));
+            }
+        }
+        for left in [false, true] {
+            let mut g = far(2.);
+            let from = g[0].at;
+            g[0].sidestep(left);
+            (0..90).for_each(|_| step(&mut g, [pad(0); 2]));
+            let aside = (g[0].at - from).z * sign * if left { -1. } else { 1. };
+            if aside < 0.2 || !g[0].free() {
+                bad.push(format!("{id} {side}: aside to the left {left} by {aside} m, {}", g[0].motion()));
+            }
+        }
+        // a jump up, to them, and back, and down again
+        for (dir, least, most) in [(8, -0.3, 0.3), (9, 0.5, 4.), (7, -4., -0.5)] {
+            let mut g = far(5.);
+            let from = g[0].at;
+            let mut high = 0f32;
+            for t in 0..120 {
+                step(&mut g, [if t < 6 { way(dir, right) } else { pad(0) }, pad(0)]);
+                high = high.max(g[0].at.y);
+            }
+            let went = went(&g, from);
+            if high < 0.5 || g[0].at.y != 0. || !(least..=most).contains(&went) || !g[0].free() {
+                bad.push(format!("{id} {side}: a jump to {dir} {high} m high by {went} m, {}", g[0].motion()));
+            }
+        }
+        // both hands take hold of them only from near
+        for (gap, holds) in [(0.9, true), (3., false)] {
+            let mut g = far(gap);
+            let mut held = false;
+            for t in 0..12 {
+                step(&mut g, [pad(if t == 0 { 3 } else { 0 }), pad(0)]);
+                let other = g[1].view();
+                held |= g[0].grab(&other).is_some_and(|x| x.touches(&other));
+            }
+            if held != holds {
+                bad.push(format!("{id} {side}: takes hold at {gap} m: {held}"));
+            }
+        }
+        // one blow goes on into the next when it meets
+        let mut g = far(0.8);
+        let mut blows = 0;
+        for t in 0..60 {
+            step(&mut g, [pad([1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0][t % 16]), pad(0)]);
+            blows = blows.max(g[0].combo);
+        }
+        println!("{id} {side}: {blows} in a string, {} left", g[1].health);
+    }
+    // whoever is down gets up, and who has no health left does not
+    for left in [10000, 1] {
+        let mut g = [me.clone(), me.clone()];
+        place(&mut g, 0.9);
+        g[1].health = left;
+        g[0].reach();
+        throws(&mut g, false, id);
+        let up = (0..600).any(|_| (step(&mut g, [pad(0); 2]), g[1].free()).1);
+        if up != (left > 1) {
+            bad.push(format!("{id}: with {left} up again {up}: {}", g[1].motion()));
+        }
+    }
+    bad
 }
 fn fights(root: &std::path::Path, all: &Manifest, n: usize) -> Vec<String> {
     let mut bad = vec![];
