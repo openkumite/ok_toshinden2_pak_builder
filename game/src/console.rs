@@ -252,6 +252,11 @@ impl Machine {
             (0..8).for_each(|i| cpu.set_u8(result + i, reply[i as usize]));
         }
     }
+    /// The drive reads data: it cannot play meanwhile.
+    fn reads(&mut self, sector: u32, count: u32) -> Vec<u8> {
+        (self.read, self.tune) = (self.beat, None);
+        self.disc.read(sector, count)
+    }
     /// The track that plays is over.
     fn over(&self) -> bool {
         let Some((Tune::Track(n), since)) = self.tune else { return false };
@@ -378,8 +383,7 @@ impl Host for Machine {
             }
             // CdRead
             0x8019_0fbc => {
-                self.read = self.beat;
-                let data = self.disc.read(self.sector, a);
+                let data = self.reads(self.sector, a);
                 cpu.write(b, &data);
                 1
             }
@@ -423,8 +427,7 @@ impl Host for Machine {
             // the next part (its place and size), 0: the last one
             0x8018_00ac => {
                 let count = self.parts.left.min(6);
-                self.read = self.beat;
-                let data = self.disc.read(self.parts.sector, count);
+                let data = self.reads(self.parts.sector, count);
                 cpu.write(self.parts.buffers[0], &data);
                 cpu.set_u32(a, self.parts.buffers[0]);
                 cpu.set_u32(b, count << 11);
