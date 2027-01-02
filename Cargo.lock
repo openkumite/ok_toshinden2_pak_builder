@@ -725,7 +725,7 @@ dependencies = [
 [[package]]
 name = "ok_toshinden2_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_toshinden2_converter?branch=main#e2088b8f3c547e37fb1e1c494d40b9b77b9f4576"
+source = "git+https://github.com/openkumite/ok_toshinden2_converter?branch=main#cc4aebb25b12c27a051587a872dfdab3be5f7254"
 dependencies = [
  "anyhow",
  "libm",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "ok_toshinden2_fight"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "ok_toshinden2_pak_builder"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "toshinden2_pak"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "glam",

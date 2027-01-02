@@ -362,9 +362,9 @@ fn meet(rule: party::Rule, ticks: usize) {
         let [_, _, cross, _] = button::ATTACKS;
         press(&mut g, button::START);
         (0..300).for_each(|_| tick(&mut g, 0));
-        press(&mut g, button::UP);
+        (0..2).for_each(|_| press(&mut g, button::UP));
         (0..20).for_each(|_| tick(&mut g, 0));
-        assert_eq!((g.mode(), g.console.line()), (mode::TITLE, page::LINE), "from the first line up to ours");
+        assert_eq!((g.mode(), g.console.line()), (mode::TITLE, page::PARTY), "from the first line up to ours");
         press(&mut g, cross);
         assert_eq!(g.mode(), mode::OPTIONS);
         // to a host's room, or to join one; the rules are the host's
@@ -378,7 +378,8 @@ fn meet(rule: party::Rule, ticks: usize) {
         press(&mut g, cross);
         let (mut modes, mut seed, mut held, mut fought) = (vec![], seat as u32 + 5, 0, false);
         while meeting.lock().unwrap().ticks.len() < ticks {
-            if g.party.as_ref().is_some_and(|p| p.stalled > 0) {
+            // (a button would leave a room that still waits)
+            if g.party.as_ref().is_some_and(|p| p.stalled > 0 || p.phase != Phase::Match) {
                 std::thread::yield_now();
             } else {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -651,4 +652,125 @@ fn damaged_pictures_are_refused() {
             assert_eq!(rgba.len(), 4 * t.size[0] * t.size[1]);
         }
     }
+}
+
+/// The arenas' lights are where the program had them in its own fights, and what moves in them does.
+#[test]
+fn arenas_live() {
+    use crate::arena::Arena;
+    use glam::Vec3;
+    let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
+    let mut pak = Pak::open(BufReader::new(File::open(path).unwrap())).unwrap();
+    let data: ok_toshinden2_fight::Manifest =
+        serde_json::from_slice(&pak.read("assets/manifest.json").unwrap()).unwrap();
+    let program = pak.read("assets/disc/SLUS_00.220").unwrap();
+    let mut open = |n: usize| {
+        let a = &data.arenas[n];
+        let textures = ["F0", "F1"].map(|f| pak.read(&format!("assets/disc/{0}/{0}_{f}.TIM", a.id)).unwrap());
+        let image = pak.read(&format!("assets/{}", a.texture)).unwrap();
+        let image = image::load_from_memory(&image).unwrap().into_rgba8();
+        (Arena::new(&program, n, &textures, &a.tiles).unwrap(), image)
+    };
+    let moving = [0, 1, 2, 3, 4, 5, 6, 8, 12, 14];
+    for (n, arena) in data.arenas.iter().enumerate().take(15) {
+        let (mut a, image) = open(n);
+        assert_eq!(a.picture().is_some(), moving.contains(&n), "arena {n}");
+        let Some(looks) = a.picture().cloned() else { continue };
+        assert!(looks.width().max(looks.height()) <= 4096, "arena {n}: {:?}", looks.dimensions());
+        // every look is in the picture, and differs from the one before
+        let size = [image.width(), image.height()];
+        let mut tiles = vec![];
+        for t in &arena.tiles {
+            let uv = |dx: usize, dy: usize| {
+                [((t[7] + dx) as f32 + 0.5) / size[0] as f32, ((t[8] + dy) as f32 + 0.5) / size[1] as f32]
+            };
+            let corners = [uv(0, 0), uv(t[5] - 1, 0), uv(t[5] - 1, t[6] - 1)];
+            tiles.extend(a.moved(corners, size).map(|(i, at)| (i, at, [t[5], t[6]])));
+        }
+        let mut changed = 0;
+        for _ in 0..1207 {
+            changed += usize::from(a.tick(1).unwrap());
+            for (i, at, size) in &tiles {
+                let [u, v] = a.now(*i, at[0]);
+                let end = a.now(*i, at[2]);
+                let wide = [(end[0] - u) * looks.width() as f32, (end[1] - v) * looks.height() as f32];
+                assert!(u > 0. && v > 0. && end[0] < 1. && end[1] < 1., "arena {n}");
+                assert!((0..2).all(|k| (wide[k] - size[k] as f32 + 1.).abs() < 0.1), "arena {n}: {wide:?} {size:?}");
+            }
+        }
+        assert!(changed > 20, "arena {n}: {changed}");
+        println!("arena {n}: {:?}, {changed} changes", looks.dimensions());
+    }
+    let near = |a: Vec3, b: [i32; 3]| (a * 4096. - Vec3::from(b.map(|v| v as f32))).abs().max_element() < 3.;
+    for (n, want) in [
+        (8, [[1860, 3138, 1861], [0, 4096, 0], [0, 4096, 0]]),
+        (4, [[0, 1403, 3848], [2047, 2896, -2047], [-2048, 2896, -2047]]),
+        (1, [[3578, 1925, 509], [4096, 0, 0], [-1403, 0, -3848]]),
+    ] {
+        let (a, _) = open(n);
+        if n == 4 {
+            let floor = (a.walls.on(Vec3::Y) * 255. - Vec3::new(109., 109., 138.)).abs();
+            assert!(floor.max_element() < 2., "{floor}");
+        }
+        for (light, want) in a.fighters.lights.iter().zip(want) {
+            assert!(near(light.0, want), "arena {n}: {light:?} {want:?}");
+        }
+    }
+    // Master's lights the floor up for a while, and turns one of its lights
+    let (mut a, _) = open(12);
+    let calm = a.walls;
+    // (the color of its floor in the program's own drawing lists)
+    let floor = (calm.on(Vec3::Y) * 255. - Vec3::new(89., 159., 255.)).abs();
+    assert!(floor.max_element() < 2., "{floor}");
+    let all: Vec<_> = (0..600).map(|_| (a.tick(1).unwrap(), a.walls.ambient.x).1).collect();
+    assert!((calm.ambient.x - 384. / 4096.).abs() < 1e-6 && all.contains(&(1280. / 4096.)), "{calm:?}");
+    assert!(a.fighters.lights[0].0.y < -0.99 && a.walls.lights[0].0.y > 0.99, "from below, and from above");
+}
+
+/// Every fighter's ending and the credits can be seen from the title, and lead back to their page.
+#[test]
+fn all_endings_are_open() {
+    let Some(path) = std::env::var_os("OK_TOSHINDEN2_PAK") else { return };
+    engine(path, 0, Arc::default());
+    let mut g = Toshinden::open().unwrap();
+    let tick = |g: &mut Toshinden, held: u16| {
+        g.tick(&Input { pads: [held, 0, 0, 0], ..Default::default() }).unwrap();
+    };
+    let press = |g: &mut Toshinden, held: u16| [held, held, held, held, 0, 0].into_iter().for_each(|h| tick(g, h));
+    let [_, _, cross, circle] = button::ATTACKS;
+    press(&mut g, button::START);
+    (0..300).for_each(|_| tick(&mut g, 0));
+    press(&mut g, button::UP);
+    assert_eq!((g.mode(), g.console.line()), (mode::TITLE, page::ENDINGS));
+    press(&mut g, cross);
+    let plays = |g: &Toshinden| g.endings.as_ref().map(|e| e.plays.is_some());
+    assert_eq!((g.mode(), plays(&g)), (mode::OPTIONS, Some(false)));
+    let mut tunes = std::collections::HashSet::new();
+    for n in 0..16 {
+        press(&mut g, cross);
+        (0..120).for_each(|_| tick(&mut g, 0));
+        assert_eq!((g.mode(), plays(&g)), (if n < 15 { 0x6920 } else { 0x6800 }, Some(true)), "{n}");
+        tunes.insert(format!("{:?}", g.console.tune().expect("its music").0));
+        // one to its end, the others as a player leaves them
+        for _ in 0..if n == 14 { 6000 } else { 0 } {
+            if plays(&g) == Some(true) {
+                tick(&mut g, 0);
+            }
+        }
+        press(&mut g, if n == 14 { 0 } else { circle });
+        assert_eq!((g.mode(), plays(&g)), (mode::OPTIONS, Some(false)), "{n}");
+        press(&mut g, button::DOWN);
+    }
+    assert_eq!(tunes.len(), 16);
+    press(&mut g, cross);
+    let title = |g: &Toshinden| (g.mode(), g.console.line(), g.endings.is_some(), g.party.is_some());
+    (0..200).for_each(|_| tick(&mut g, 0));
+    assert_eq!(title(&g), (mode::TITLE, page::ENDINGS, false, false));
+    // and so does the page for matches
+    press(&mut g, button::UP);
+    press(&mut g, cross);
+    assert!(g.party.is_some());
+    press(&mut g, circle);
+    (0..200).for_each(|_| tick(&mut g, 0));
+    assert_eq!(title(&g), (mode::TITLE, page::PARTY, false, false));
 }

@@ -112,9 +112,14 @@ pub struct Item {
 }
 #[derive(Deserialize)]
 pub struct Arena {
+    pub id: String,
     pub name: String,
     pub file: String,
     pub texture: String,
+    /// The areas of its image: texture page, CLUT, semi-transparent, the area in the page (x, y, width, height), its
+    /// place in the image (x, y).
+    #[serde(default)]
+    pub tiles: Vec<[usize; 9]>,
 }
 #[derive(Deserialize)]
 pub struct Tune {

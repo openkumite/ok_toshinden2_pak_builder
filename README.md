@@ -59,9 +59,12 @@ The buttons are the original's, and **Options** in the game's menu changes what 
 - With the launcher's **Unlock all characters** the fighters behind "?" (Uranus, Master, Vermilion, Sho) can be chosen
   from the start; without it the title's codes or winning the game show them, as on the console.
 
+- **ENDINGS**, the last line of the title's menu, shows every fighter's ending and the credits. Cross, circle,
+  square or Start leaves one.
+
 ## Multiplayer
 
-**MULTIPLAYER**, the line under **OPTIONS** in the title's menu, opens a page for matches with others:
+**MULTIPLAYER**, under **OPTIONS** in the title's menu, opens a page for matches with others:
 
 - **Connection**: on this device, or in a room over the network. The host's room has a code of five digits; who joins
   enters it and the same server (the launcher's server is the default).
@@ -74,7 +77,8 @@ The buttons are the original's, and **Options** in the game's menu changes what 
 - In a room Esc twice leaves the match.
 
 The disc's program knows of two fighters only. Fights of more are the disc's models, motions, blows, sounds and display
-by rules written in Rust (`fight/` and `game/src/melee.rs`), so blows weigh a little differently there.
+by rules written in Rust (`fight/` and `game/src/melee.rs`), so blows weigh a little differently there. The arenas' lights
+and moving textures there are the program's own routines.
 
 ## How it works
 
@@ -85,7 +89,8 @@ by rules written in Rust (`fight/` and `game/src/melee.rs`), so blows weigh a li
   These functions are replaced at their addresses; everything else is the disc's code.
 - `gpu.rs` draws the program's lists into the PlayStation's video memory, pixel for pixel: 512 x 240, with its rounding,
   blending and dithering. The engine only enlarges the finished picture.
-- `page.rs` adds the title's line and the page for multiplayer to the program; `party.rs` is what they do.
+- `page.rs` adds the title's two lines and their pages to the program; `party.rs` and `endings.rs` are what they do.
+- `arena.rs` runs the program's routines for an arena's lights and moving textures, for the fights of three and four.
 - `melee.rs`, `ring.rs`, `hud.rs` and `brawl.rs` are the fights of three and four: their rules, 3D picture, display and
   choice of fighters.
 - `spu.rs` plays the 24 voices the program's sound driver sets.
@@ -101,7 +106,7 @@ nothing is saved, as on the console.
 
 - `src/` implements the shared `PakBuilder`, CLI and installable module. The engine reads `manifest.json` and
   `logic.wasm` at the root. The converter index is `assets/manifest.json`, with paths relative to `assets/`.
-- Run `sh build_logic.sh` to rebuild only the logic. The current pak data version is 4.
+- Run `sh build_logic.sh` to rebuild only the logic. The current pak data version is 5.
 - With a sibling checkout of [ok_pak_common](https://github.com/openkumite/ok_pak_common), run
   `CARGO_ARGS=--locked sh ../ok_pak_common/build_module.sh . out` to create `out/toshinden2.builder`.
   The [CI workflow](.github/workflows/ci.yml) also uploads the module as the `builder` artifact.
