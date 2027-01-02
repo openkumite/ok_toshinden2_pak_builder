@@ -109,8 +109,10 @@ const OPTIONS: [(u32, u16, u16); 18] = [
     (0x801a_03da, 4, 10),
 ];
 const MONO: u32 = 0x1f80_011e;
-/// The values of the options page.
+/// The values of the options page; the last ones are what each player's shoulder buttons do.
 pub type Options = [u16; OPTIONS.len()];
+pub const LAYOUT: usize = 4;
+pub const LAYOUTS: usize = OPTIONS.len() - 2 * LAYOUT;
 
 /// The library functions done here.
 const HOOKS: [u32; 38] = [

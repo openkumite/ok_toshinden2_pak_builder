@@ -1,7 +1,7 @@
 //! Matches with others: on this device or in a room. Only the setup is one's own; what follows is played from the pads
 //! that every computer has got, so all of them see the same.
 use crate::{
-    console::pad,
+    console::{LAYOUT, Options, pad},
     page::{Box, Color, Line},
 };
 use kumite_sdk::{self as sdk, Input, Key, Room};
@@ -75,8 +75,11 @@ pub struct Setup {
     /// Whose, from 1; 0: any.
     pub arena: u8,
     pub seed: u32,
-    /// All fighters can be chosen.
+    /// All fighters can be chosen. (Another name than before 0.5.3, which knows of no options: the two do not meet.)
+    #[serde(rename = "everybody")]
     pub all: bool,
+    /// What the host set on the program's own page, if anything.
+    pub options: Option<Options>,
 }
 impl Setup {
     pub fn valid(&self) -> bool {
@@ -173,6 +176,16 @@ pub fn unpack(sent: u16) -> u16 {
         | of(&[0, pad::L1, pad::R1, pad::L2, pad::R2], n / 9)
 }
 
+/// Ticks in which both tell what their shoulder buttons do.
+pub const GREETING: usize = LAYOUT / 2;
+/// Two of them in the 11 bits that a room carries.
+pub fn greet(layout: &[u16], tick: usize) -> u16 {
+    layout.chunks(2).nth(tick).map_or(0, |two| two.iter().fold(0, |all, v| all << 5 | v & 31))
+}
+pub fn greeted(sent: u16) -> [u16; 2] {
+    [sent >> 5 & 31, sent & 31]
+}
+
 impl Party {
     pub fn new(all: bool, more: bool) -> Self {
         let mut p = Self {
@@ -181,9 +194,9 @@ impl Party {
             way: Way::Here,
             more,
             setup: if more {
-                Setup { rule: Rule::Free, fighters: 4, humans: 1, arena: 0, seed: 0, all }
+                Setup { rule: Rule::Free, fighters: 4, humans: 1, arena: 0, seed: 0, all, options: None }
             } else {
-                Setup { rule: Rule::Duel, fighters: 2, humans: 2, arena: 0, seed: 0, all }
+                Setup { rule: Rule::Duel, fighters: 2, humans: 2, arena: 0, seed: 0, all, options: None }
             },
             code: [0; 5],
             server: [1, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 3, 5, 3, 6],
@@ -402,6 +415,10 @@ impl Party {
     /// A tick of a match in a room: everybody's pads, none while they are on their way. Back twice leaves, after which
     /// this is the setup again. `hash`: of the state that all must have alike.
     pub fn shared(&mut self, held: u16, hash: u32, back: bool) -> Option<[u16; 4]> {
+        self.exchange(pack(held), hash, back).map(|p| p.map(unpack))
+    }
+    /// The same with any 11 bits.
+    pub fn exchange(&mut self, mine: u16, hash: u32, back: bool) -> Option<[u16; 4]> {
         self.leaving = self.leaving.saturating_sub(1);
         if back {
             if self.leaving > 0 {
@@ -414,9 +431,9 @@ impl Party {
             self.close(&why.to_ascii_uppercase());
             return None;
         }
-        let pads = sdk::room_advance(pack(held), hash);
+        let pads = sdk::room_advance(mine, hash);
         self.stalled = if pads.is_some() { 0 } else { self.stalled.saturating_add(1) };
-        pads.map(|p| p.map(unpack))
+        pads
     }
     /// What to tell the players during a match.
     pub fn banner(&self) -> Option<&'static str> {

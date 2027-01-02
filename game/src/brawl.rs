@@ -119,15 +119,14 @@ pub struct Brawl {
     pub paused: bool,
     last: u16,
     ticks: u32,
+    /// The arena's music, and whether it plays.
+    song: Option<String>,
+    loud: bool,
 }
 
 fn play(path: &str, volume: f32, voice: Option<u8>) {
     let path = format!("assets/{path}");
     sdk::sound_file(SoundFile { path: &path, volume, speed: 1., voice, loop_at: None });
-}
-fn music(file: Option<&str>) {
-    let path = file.map(|f| format!("assets/{f}"));
-    sdk::music_file(path.as_ref().map(|path| MusicFile { path, gain: 0.5, looped: true, start: 0., loop_at: 0. }));
 }
 
 impl Brawl {
@@ -146,6 +145,8 @@ impl Brawl {
             paused: false,
             last: !0,
             ticks: 0,
+            song: None,
+            loud: false,
         })
     }
     /// Nobody looks at it: a fight waits.
@@ -154,8 +155,23 @@ impl Brawl {
             && matches!(m.phase, Phase::Fight(_))
         {
             self.paused = true;
-            sdk::duck(true);
+            self.music();
         }
+    }
+    /// As the original's: from a round's first blow to its last, and silent while the fight is stopped.
+    fn music(&mut self) {
+        let Stage::Fight(m, _) = &self.stage else { return };
+        let since = if let Phase::Fight(t) = m.phase { (!self.paused).then_some(t) } else { None };
+        if since.is_some() == std::mem::replace(&mut self.loud, since.is_some()) {
+            return;
+        }
+        sdk::music_file(self.song.as_ref().zip(since).map(|(path, t)| MusicFile {
+            path,
+            gain: 0.5,
+            looped: true,
+            start: f64::from(t) / 60.,
+            loop_at: 0.,
+        }));
     }
     pub fn hash(&self) -> u32 {
         match &self.stage {
@@ -201,7 +217,7 @@ impl Brawl {
             && (self.paused || matches!(m.phase, Phase::Fight(_)))
         {
             self.paused ^= true;
-            sdk::duck(self.paused);
+            self.music();
         }
         if self.paused {
             return Ok(true);
@@ -214,7 +230,7 @@ impl Brawl {
                 if over {
                     let picks = c.picks.clone();
                     let (melee, ring, arena) = self.fight(&picks)?;
-                    music(self.data.music.get(arena).map(|t| t.file.as_str()));
+                    self.song = self.data.music.get(arena).map(|t| format!("assets/{}", t.file));
                     self.stage = Stage::Fight(Box::new(melee), Box::new(ring));
                 }
             }
@@ -239,6 +255,7 @@ impl Brawl {
                 }
             }
         }
+        self.music();
         Ok(true)
     }
     pub fn draw(&mut self, size: [f32; 2]) -> Result<Vec<Draw>> {
