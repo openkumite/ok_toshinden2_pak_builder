@@ -506,7 +506,10 @@ impl Ring {
         let ahead = (target - eye).normalize_or(Vec3::NEG_Z);
         let side = ahead.cross(Vec3::Y).normalize_or(Vec3::X);
         let up = side.cross(ahead);
+        // half a dot, by which a picture ends before its edge: what is next to it in the sheet would shine through
+        let edge = [0.5 / WIDE as f32, self.tall / 64.];
         let quad = |at: Vec3, wide: f32, [x, y, w, h]: [f32; 4]| {
+            let [x, y, w, h] = [x + edge[0], y + edge[1], w - 2. * edge[0], h - 2. * edge[1]];
             [(-1., 1.), (1., 1.), (1., -1.), (-1., -1.)].map(|(a, b)| Vertex {
                 pos: (at + (side * a + up * b) * wide / 2.).into(),
                 uv: [x + w * (a + 1.) / 2., y + h * (1. - b) / 2.],
